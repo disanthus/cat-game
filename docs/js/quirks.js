@@ -10,7 +10,7 @@ window.ClanQuirks = (() => {
             title: "Prey cacher", personalities: ["wary", "observant", "stubborn"],
             clue: "{owner} doubled back toward a tangle of roots after the hunt.",
             proof: "Fresh prey is tucked beneath the roots, where {owner} has been setting it aside.",
-            support: "Ask them to share the reserve in lean times",
+            support: "Ask {owner:object} to share the reserve in lean times",
             motives: ["famine_fear", "feed_overlooked", "self_reliance"]
         },
         secret_caretaker: {
@@ -24,28 +24,28 @@ window.ClanQuirks = (() => {
             title: "Storm watcher", personalities: ["curious", "bold", "observant"],
             clue: "{owner} slips out of camp as clouds gather over the river.",
             proof: "{owner} is watching the water from a ledge and has been keeping track of how high it rises.",
-            support: "Ask them to warn you if the river rises",
+            support: "Ask {owner:object} to warn you if the river rises",
             motives: ["read_weather", "seek_danger", "watch_for_signs"]
         },
         quiet_superstitions: {
             title: "Quiet superstitions", personalities: ["wary", "patient", "stubborn"],
             clue: "{owner} goes back through the camp entrance to step over a different root.",
             proof: "Before leaving camp, {owner} returns to touch the same pale stone. It is part of a ritual.",
-            support: "Join their ritual before the next patrol",
+            support: "Join {owner:possessive} ritual before the next patrol",
             motives: ["keep_safe", "honor_mentor", "listen_to_starclan"]
         },
         takes_blame: {
             title: "Takes the blame", personalities: ["loyal", "helpful", "ambitious"],
-            clue: "{owner} says they were the one who misplaced the bundle of herbs that were meant to be delivered to the medicine cat's den, but someone else recalls they out of camp on a patrol at the time it went missing.",
+            clue: "{owner} takes the blame for misplacing the bundle meant for the medicine cat's den, but someone remembers seeing {owner:object} leave on patrol before it went missing.",
             proof: "{subject} thanks {owner} for taking responsibility for the missing bundle.",
-            support: "Encourage them to speak honestly with the cat they protected",
+            support: "Encourage {owner:object} to speak honestly with {subject}",
             motives: ["protect_friend", "protect_apprentice", "earn_favor"]
         },
         keeps_a_place: {
             title: "Keeps a place for the dead", personalities: ["loyal", "gentle", "proud"],
             clue: "A fresh feather has appeared in {subject}'s old nest.",
-            proof: "{owner} sits by {subject}'s old nest and tells them about the day.",
-            support: "Sit with them and listen to a memory",
+            proof: "{owner} sits by {subject}'s old nest and tells {subject:object} about the day.",
+            support: "Sit with {owner:object} and listen to a memory",
             motives: ["private_grief", "keep_memory", "believe_they_listen"]
         },
         secret_gift_giver: {
@@ -61,25 +61,25 @@ window.ClanQuirks = (() => {
         feed_overlooked: { label: "Feeds overlooked clanmates", line: "I know which cats tend to skip meals when prey isn't running. I want to make sure I always have something left for them.", personalities: ["observant", "helpful"], context: "scarce" },
         self_reliance: { label: "Wants an independent reserve", line: "I trust a prey pile I can look after myself.", personalities: ["stubborn"], trust: "low", respect: "low" },
         quiet_kindness: { label: "Helps without taking credit", line: "The camp barrier needed fixing so I fixed it. That's all there is to it.", personalities: ["gentle", "helpful"] },
-        repay_care: { label: "Repays an old kindness", line: "They looked after me once. I wanted to do the same.", personalities: ["loyal"], context: "close" },
-        protect_reputation: { label: "Keeps their soft side private", line: "Other cats would make a fuss if they knew. I would rather keep this between us.", personalities: ["proud"], respect: "high", trust: "low" },
+        repay_care: { label: "Repays an old kindness", line: "{subject:Subject} looked after me once. I wanted to do the same.", personalities: ["loyal"], context: "close" },
+        protect_reputation: { label: "Keeps {owner:possessive} soft side private", line: "Other cats would make a fuss if they knew. I would rather keep this between us.", personalities: ["proud"], respect: "high", trust: "low" },
         read_weather: { label: "Wants to understand the river", line: "The water leaves marks on the stones. If I watch long enough, maybe I can learn to read them!", personalities: ["curious", "observant"], context: "storm" },
-        seek_danger: { label: "Wants to prove their nerve", line: "Everyone always tells me to stay away away from danger. I just want to see how close I can get and still come back.", personalities: ["bold", "ambitious"], respect: "low" },
+        seek_danger: { label: "Wants to prove {owner:possessive} nerve", line: "Everyone always tells me to stay away away from danger. I just want to see how close I can get and still come back.", personalities: ["bold", "ambitious"], respect: "low" },
         watch_for_signs: { label: "Watches for omens", line: "I think StarClan has something to show us in the way the river moves. It's always different before a storm.", faith: "high", context: "storm" },
-        keep_safe: { label: "Fears for their patrolmates", line: "I feel better when everyone leaves camp after I've done it.", personalities: ["wary", "gentle"], context: "danger" },
+        keep_safe: { label: "Fears for {owner:possessive} patrolmates", line: "I feel better when everyone leaves camp after I've done it.", personalities: ["wary", "gentle"], context: "danger" },
         honor_mentor: { label: "Keeps an old mentor's habit", line: "My mentor taught me that. I like carrying something of theirs with me.", personalities: ["stubborn", "patient"], faith: "low" },
         listen_to_starclan: { label: "Asks StarClan for safe passage", line: "I ask our ancestors to watch the patrol before we leave.", faith: "high" },
-        protect_friend: { label: "Protects a close friend", line: "I didn't want them to face the Clan's anger alone.", personalities: ["loyal"], context: "close" },
-        protect_apprentice: { label: "Shields a younger cat", line: "They were frightened of getting in trouble. I thought taking the blame would spare them.", personalities: ["helpful", "gentle"], context: "apprentice" },
-        earn_favor: { label: "Wants a favor owed", line: "If I stand up for them now, they might stand up for me later.", personalities: ["ambitious"], respect: "low", context: "rank" },
-        private_grief: { label: "Grieves away from the clan", line: "I miss them. It's easier to say that here, where nobody expects me to explain.", personalities: ["proud", "wary"], trust: "low" },
-        keep_memory: { label: "Keeps a loved one's memory alive", line: "Saying their name here helps me remember how they sounded.", personalities: ["gentle", "loyal"], context: "loss" },
-        believe_they_listen: { label: "Believes the dead can hear them", line: "I like to think they still listen when I tell them about the day.", faith: "high" },
-        possessive_friend: { label: "Wants a close friend all to themself", line: "They wanted to keep their friend all to themself.", personalities: ["stubborn", "loyal"], context: "close" },
-        fear_replacement: { label: "Fears being replaced", line: "They were frightened their friend would leave them behind.", personalities: ["wary", "gentle"], trust: "low" },
-        court_influence: { label: "Wants a powerful friend in their corner", line: "They hoped a friend with influence would take their side when it mattered.", personalities: ["proud", "ambitious"], respect: "low", context: "rank" },
-        misplaced_protection: { label: "Distrusts the friend's other companion", line: "They convinced themself that keeping the two cats apart would protect their friend.", personalities: ["loyal", "observant"], trust: "low", context: "distrust" },
-        misread_omen: { label: "Acts on a private omen", line: "They had taken a dream as a warning and decided to drive a wedge between the two cats.", personalities: ["wary"], faith: "high" }
+        protect_friend: { label: "Protects a close friend", line: "I didn't want {subject:object} to face the Clan's anger alone.", personalities: ["loyal"], context: "close" },
+        protect_apprentice: { label: "Shields a younger cat", line: "The thought of getting in trouble frightened {subject:object}. I took the blame to spare {subject:object}.", personalities: ["helpful", "gentle"], context: "apprentice" },
+        earn_favor: { label: "Wants a favor owed", line: "If I stand up for {subject:object} now, {subject:subject} might stand up for me later.", personalities: ["ambitious"], respect: "low", context: "rank" },
+        private_grief: { label: "Grieves away from the clan", line: "I miss {subject:object}. It's easier to say that here, where nobody expects me to explain.", personalities: ["proud", "wary"], trust: "low" },
+        keep_memory: { label: "Keeps a loved one's memory alive", line: "Saying {subject:possessive} name here helps me remember how {subject:subject} sounded.", personalities: ["gentle", "loyal"], context: "loss" },
+        believe_they_listen: { label: "Believes the dead can hear {owner:object}", line: "I like to think they still listen when I tell them about the day.", faith: "high" },
+        possessive_friend: { label: "Wants a close friend all to {owner:reflexive}", line: "{owner:Subject} wanted to keep {owner:possessive} friend all to {owner:reflexive}.", personalities: ["stubborn", "loyal"], context: "close" },
+        fear_replacement: { label: "Fears being replaced", line: "{owner:Subject} feared being left behind by {owner:possessive} friend.", personalities: ["wary", "gentle"], trust: "low" },
+        court_influence: { label: "Wants a powerful friend in {owner:possessive} corner", line: "{owner:Subject} hoped a friend with influence would take {owner:possessive} side when it mattered.", personalities: ["proud", "ambitious"], respect: "low", context: "rank" },
+        misplaced_protection: { label: "Distrusts the friend's other companion", line: "{owner:Subject} decided that keeping the two cats apart would protect {owner:possessive} friend.", personalities: ["loyal", "observant"], trust: "low", context: "distrust" },
+        misread_omen: { label: "Acts on a private omen", line: "{owner:Subject} had taken a dream as a warning and decided to drive a wedge between the two cats.", personalities: ["wary"], faith: "high" }
     };
 
     function weighted(entries) {
@@ -190,7 +190,7 @@ window.ClanQuirks = (() => {
     }
 
     function fill(text, owner, subject) {
-        return text.replaceAll("{owner}", owner.name).replaceAll("{subject}", subject?.name ?? "a clanmate");
+        return CatPronouns.format(text, role => role === "owner" ? owner : subject ?? { name: "a clanmate" });
     }
 
     function discoverable(owner, state) {
@@ -199,6 +199,18 @@ window.ClanQuirks = (() => {
         if (["secret_caretaker", "takes_blame"].includes(owner.hiddenQuirk)) return subjectFor(owner, state)?.alive;
         if (owner.hiddenQuirk === "keeps_a_place") return !!subjectFor(owner, state);
         return true;
+    }
+
+    function privateQuestion(observer, owner) {
+        const state = game.getState();
+        const knowledge = observer.quirkKnowledge?.[owner.id];
+        if (observer.age < 6 || !knowledge?.noticed || knowledge.motiveKnown ||
+            state.day < (knowledge.nextQuestionDay ?? 0) ||
+            owner.hiddenQuirk === "secret_gift_giver" || !quirks[owner.hiddenQuirk] ||
+            !discoverable(owner, state)) return null;
+        return knowledge.discovered
+            ? { id: "ask_motive", text: `Ask ${owner.name} about the reason` }
+            : { id: "ask", text: "Ask about what you saw" };
     }
 
     function findStory(cats) {
@@ -219,14 +231,15 @@ window.ClanQuirks = (() => {
             actions = [["notice", "Keep it in mind"]];
         } else if (!knowledge.discovered) {
             title = "A Second Look";
-            description = fill(def.clue, owner, subject) + " You think you've seen them do this before.";
-            actions = [["ask", `Ask ${owner.name} in private`], ["watch", "Wait and look for proof"]];
+            description = fill(def.clue, owner, subject) + ` You think you've seen ${CatPronouns.get(owner).object} do this before.`;
+            actions = [["watch", "Wait and look for proof"]];
         } else {
             title = def.title;
             description = fill(def.proof, owner, subject);
-            actions = [["support", def.support], ["keep", "Keep it between you"], ["tell", "Tell the clan"]];
-            if (!knowledge.motiveKnown) actions.unshift(["ask_motive", "Ask why they do it"]);
+            actions = [["support", fill(def.support, owner, subject)], ["keep", "Keep it between you"], ["tell", "Tell the clan"]];
         }
+        const question = privateQuestion(observer, owner);
+        if (question) actions.unshift([question.id, question.text]);
         return { participants: { observer, owner }, event: {
             id: "hidden_quirk", title, description, decisionMaker: "observer", private: true,
             choices: actions.map(([id, text]) => ({ id, text, effects: [{ type: "hidden_quirk", action: id }] }))
@@ -246,7 +259,7 @@ window.ClanQuirks = (() => {
             game.relationship(observer, owner) + 3);
         switch (owner.hiddenQuirk) {
             case "prey_cacher":
-                return `${owner.name} brought ${releaseCache(owner, state)} prey to the Clan and agreed to share their reserve in a shortage.`;
+                return `${owner.name} brought ${releaseCache(owner, state)} prey to the Clan and agreed to share ${CatPronouns.get(owner).possessive} reserve in a shortage.`;
             case "secret_caretaker":
                 subject.energy = Math.min(100, subject.energy + 8);
                 return `${observer.name} helped ${owner.name} settle ${subject.name} into fresh bedding.`;
@@ -279,14 +292,16 @@ window.ClanQuirks = (() => {
             knowledge.noticed = true;
             outcome = fill(def.clue, owner, subject);
         } else if (action === "ask" || action === "ask_motive") {
+            knowledge.nextQuestionDay = state.day + 3;
             const guarded = ["wary", "proud", "stubborn"].includes(owner.personality);
-            const openness = game.relationship(owner, observer) + ((owner.trust ?? 50) - 50) / 2 +
+            const openness = game.relationship(owner, observer) + (Relationships.trustToward(owner, observer) - 50) / 2 +
                 (guarded ? -12 : 5);
-            if (openness >= 25) {
+            const motive = motives[owner.hiddenMotive];
+            if (openness >= 25 && motive) {
                 rememberDiscovery(observer, owner, true);
-                outcome = `${owner.name} opened up. “${motives[owner.hiddenMotive].line}”`;
+                outcome = `${owner.name} opened up. "${fill(motive.line, owner, subject)}"`;
             } else {
-                outcome = `${owner.name} changed the subject. ${observer.name} still doesn't know ${knowledge.discovered ? "why they do it" : "what is going on"}.`;
+                outcome = `${owner.name} changed the subject. ${observer.name} still doesn't know ${knowledge.discovered ? `why ${owner.name} does it` : "what is going on"}.`;
             }
         } else if (action === "watch") {
             rememberDiscovery(observer, owner);
@@ -297,7 +312,7 @@ window.ClanQuirks = (() => {
                 owner.quirkPublic = true;
                 Relationships.setRelationship(owner, observer, game.relationship(owner, observer) - 6,
                     game.relationship(observer, owner));
-                outcome = `${observer.name} told the Clan what they had seen. ${fill(def.proof, owner, subject)}`;
+                outcome = `${observer.name} told the Clan what ${CatPronouns.get(observer).subject} had seen. ${fill(def.proof, owner, subject)}`;
                 if (owner.hiddenQuirk === "prey_cacher") {
                     outcome += ` The Clan recovered ${releaseCache(owner, state)} prey.`;
                 } else if (owner.hiddenQuirk === "secret_caretaker") {
@@ -308,7 +323,7 @@ window.ClanQuirks = (() => {
             } else if (action === "support") {
                 outcome = help(owner, observer, subject, state);
             } else {
-                outcome = `${observer.name} decided to keep what they learned about ${owner.name} to themselves.`;
+                outcome = `${observer.name} decided to keep what ${CatPronouns.get(observer).subject} learned about ${owner.name} to ${CatPronouns.get(observer).reflexive}.`;
             }
         }
         game.rememberEvent(observer, knowledge.discovered ? "quirk_discovery" : "quirk_clue", {
@@ -344,7 +359,7 @@ window.ClanQuirks = (() => {
                     subject.energy = Math.min(100, subject.energy + 5);
                     if (owner.caretakerPauseUntil) {
                         delete owner.caretakerPauseUntil;
-                        game.logEvent("clan", `${subject.name} asked ${owner.name} to help with their nest again.`);
+                        game.logEvent("clan", `${subject.name} asked ${owner.name} to help with ${CatPronouns.get(subject).possessive} nest again.`);
                     }
                 }
             }
@@ -384,7 +399,7 @@ window.ClanQuirks = (() => {
         return {
             title: definition.title,
             description: definition.description,
-            motive: knowsMotive ? motive?.label : null
+            motive: knowsMotive && motive ? fill(motive.label, owner, subjectFor(owner, game.getState())) : null
         };
     }
 
@@ -394,8 +409,8 @@ window.ClanQuirks = (() => {
             entry.event === "quirk_remembrance" && entry.departedId === visitor.id && !entry.echoedInDream);
         if (!memory) return null;
         memory.echoedInDream = true;
-        return `${visitor.name} appeared in ${healer.name}'s dream beside a familiar feather and made room for them in the nest.`;
+        return `${visitor.name} appeared in ${healer.name}'s dream beside a familiar feather and made room for ${CatPronouns.get(healer).object} in the nest.`;
     }
 
-    return { initialize, daily, findStory, resolve, patrolPrey, profile, rememberDiscovery, motives, remembranceDream };
+    return { initialize, daily, findStory, privateQuestion, resolve, patrolPrey, profile, rememberDiscovery, motives, remembranceDream };
 })();

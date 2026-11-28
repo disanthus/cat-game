@@ -137,7 +137,7 @@ window.CatConditions = (() => {
         const { cat, condition, rules } = patient;
         condition.lastTreatmentAttemptDay = day;
         const success = Math.random() < Math.min(.95, rules.success + skill(healer, "healing") * .05);
-        const target = healer === cat ? "themself" : cat.name;
+        const target = healer === cat ? CatPronouns.get(cat).reflexive : cat.name;
         if (success) {
             condition.treatedDay = day;
             condition.recoveryDay = day + rollDuration(rules.recovery) + (condition.treatmentDelay ?? 0);
@@ -232,5 +232,5 @@ window.CatConditions = (() => {
         return active.concat((cat.permanentEffects ?? []).map(effect => `${lastingEffects[effect].name} · permanent`));
     }
 
-    return { add, advanceDay, describe, recordContact, skill, patientsNeedingTreatment, treat };
+    return { add, advanceDay, describe, recordContact, skill, patientsNeedingTreatment, treat, nameFor: id => definitions[id]?.name };
 })();

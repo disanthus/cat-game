@@ -110,8 +110,20 @@ window.Relationships = (() => {
         return Object.values(conflictWith(cat, other)?.rivalries ?? {});
     }
 
-    function enmityWith(cat, other) {
+    function grudgeWith(cat, other) {
         return conflictWith(cat, other)?.enmity;
+    }
+
+    function enmityWith(cat, other) {
+        const grudge = grudgeWith(cat, other);
+        return grudge?.distrust >= 2 ? grudge : undefined;
+    }
+
+    function rivalryDrive(cat) {
+        return {
+            ambitious: .46, proud: .31, bold: .27, stubborn: .25, playful: .22,
+            patient: .09, gentle: .07, helpful: .07
+        }[cat.personality] ?? .15;
     }
 
     // Update best-friend lists when relationships change.
@@ -180,7 +192,7 @@ window.Relationships = (() => {
         const key = `${kind}:${goalId}`;
         const rivalries = ensureConflict(cat, other).rivalries;
         if (rivalries[key]) return false;
-        rivalries[key] = { kind, goalId, intensity: 1, lastEventDay: day };
+        rivalries[key] = { kind, goalId, intensity: 1, startedDay: day, lastEventDay: day };
         return true;
     }
 
@@ -207,12 +219,13 @@ window.Relationships = (() => {
     }
 
     function resolveGrievance(cat, other, incidentId) {
-        const enmity = enmityWith(cat, other);
+        const enmity = grudgeWith(cat, other);
         const grievance = enmity?.grievances.find(entry => entry.incidentId === incidentId);
         if (!grievance) return false;
         enmity.grievances = enmity.grievances.filter(entry => entry !== grievance);
         if (enmity.grievances.length) {
-            enmity.distrust = Math.max(1, enmity.distrust - grievance.strength);
+            enmity.distrust = Math.min(enmity.distrust,
+                enmity.grievances.reduce((total, entry) => total + entry.strength, 0));
         } else {
             delete conflictWith(cat, other).enmity;
             removeEmptyConflict(cat, other);
@@ -221,23 +234,39 @@ window.Relationships = (() => {
     }
 
     function easeDistrust(cat, other) {
-        const enmity = enmityWith(cat, other);
+        const enmity = grudgeWith(cat, other);
         if (!enmity || --enmity.distrust > 0) return false;
         delete conflictWith(cat, other).enmity;
         removeEmptyConflict(cat, other);
         return true;
     }
 
-    function rivalryGoalIsActive(cat, other, rivalry, livingById) {
+    function patrolCompetitor(cat) {
+        return ["Warrior", "Deputy", "Leader"].includes(cat.rank);
+    }
+
+    function rivalryGoalIsActive(cat, other, rivalry, livingById, day) {
         const goal = livingById.get(rivalry.goalId);
         if (rivalry.kind === "shared_crush") {
             return goal && cat.relationships.crushes?.includes(goal.id) && other.relationships.crushes?.includes(goal.id);
+        }
+        if (rivalry.kind === "patrol_spot") {
+            return goal && cat.rank === "Apprentice" && other.rank === "Warrior";
+        }
+        if (rivalry.kind === "deputy_appointment") {
+            return cat.rank === "Warrior" && other.rank === "Deputy" && day - rivalry.lastEventDay <= 180;
+        }
+        if (rivalry.kind === "patrol_lead" || rivalry.kind === "former_apprentice") {
+            const eligible = member => patrolCompetitor(member) ||
+                (rivalry.kind === "former_apprentice" && member.rank === "Apprentice");
+            const duration = cat.personality === "ambitious" ? 180 : 120;
+            return eligible(cat) && eligible(other) && day - rivalry.lastEventDay <= duration;
         }
         return goal && cat.rank === "Apprentice" && other.rank === "Apprentice" &&
             cat.mentorId === goal.id && other.mentorId === goal.id;
     }
 
-    function refreshRivalries(cats, historyCats = cats) {
+    function refreshRivalries(cats, historyCats = cats, day) {
         const livingById = new Map(cats.map(cat => [cat.id, cat]));
         const historyById = new Map(historyCats.map(cat => [cat.id, cat]));
         for (const cat of cats) {
@@ -250,7 +279,14 @@ window.Relationships = (() => {
                 // Keep a deceased clanmate's relationship as it was at their death.
                 if (!other.alive) continue;
                 for (const [key, rivalry] of Object.entries(entry.rivalries)) {
-                    if (!rivalryGoalIsActive(cat, other, rivalry, livingById)) delete entry.rivalries[key];
+                    if (rivalry.kind === "mentor_praise" && (patrolCompetitor(cat) || patrolCompetitor(other)) &&
+                        [cat, other].every(member => member.rank === "Apprentice" || patrolCompetitor(member))) {
+                        const nextKey = `former_apprentice:${rivalry.goalId}`;
+                        entry.rivalries[nextKey] ??= { ...rivalry, kind: "former_apprentice", lastEventDay: day ?? rivalry.lastEventDay };
+                        delete entry.rivalries[key];
+                    } else if (!rivalryGoalIsActive(cat, other, rivalry, livingById, day ?? rivalry.lastEventDay)) {
+                        delete entry.rivalries[key];
+                    }
                 }
                 removeEmptyConflict(cat, other);
             }
@@ -301,8 +337,8 @@ window.Relationships = (() => {
         updateBestFriendship(a, b);
     }
 
-    function strengthenPatrolBonds(patrol) {
-        const survivors = [...new Set(patrol)].filter(cat => cat.alive);
+    function strengthenSharedBonds(participants) {
+        const survivors = [...new Set(participants)].filter(cat => cat.alive);
         for (const [index, first] of survivors.entries()) {
             for (const second of survivors.slice(index + 1)) {
                 if (enmityWith(first, second) || enmityWith(second, first)) continue;
@@ -318,11 +354,14 @@ window.Relationships = (() => {
         adjustTrust,
         relationshipLabel,
         routineBondGain,
-        strengthenPatrolBonds,
+        strengthenSharedBonds,
         areBestFriends,
         updateBestFriendship,
         rivalriesWith,
+        grudgeWith,
         enmityWith,
+        rivalryDrive,
+        patrolCompetitor,
         clearRivalries,
         clearEnmity,
         startRivalry,

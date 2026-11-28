@@ -83,8 +83,10 @@ window.ClanWeather = (() => {
         return seasonal - (burned ? 1 : 0);
     }
 
-    function exposureMultiplier(state) {
-        return active(state) === "snow" && (state.nurseryShelterUntil ?? 0) < state.day ? 1.25 : 1;
+    function exposureMultiplier(state, season) {
+        const seasonal = season === "Leaf-bare" ? 1.5 : 1;
+        const snow = active(state) === "snow" && (state.nurseryShelterUntil ?? 0) < state.day ? 1.25 : 1;
+        return seasonal * snow;
     }
 
     return { DAYS_PER_SEASON, advance, active, status, floodChance, patrolEffects, herbModifier, exposureMultiplier };

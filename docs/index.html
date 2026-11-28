@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WinterClan — A Cat Clan Life Simulator</title>
-  <link rel="stylesheet" href="styles.css?v=patrol-card-details">
+  <link rel="stylesheet" href="styles.css?v=chronicle-tags">
 </head>
 <body>
   <div class="app-shell">
@@ -118,12 +118,13 @@
           <div class="panel roster-panel">
             <div class="panel-heading">
               <h3>Your cats <span id="catCount" class="count"></span></h3>
-              <select id="rankFilter" aria-label="Filter by rank">
+              <select id="rankFilter" aria-label="Filter cats">
                 <option value="all">All ranks</option>
                 <option>Leader</option>
                 <option>Deputy</option>
                 <option>Medicine Cat</option>
                 <option>Warrior</option>
+                <option value="Queen">Queens (pregnant or nursing)</option>
                 <option>Apprentice</option>
                 <option>Medicine Cat Apprentice</option>
                 <option>Kit</option>
@@ -143,7 +144,7 @@
         <div class="section-intro">
           <p class="eyebrow">BLOODLINES &amp; HIDDEN TRAITS</p>
           <h2>Family &amp; genetics</h2>
-          <p>Choose a mate for your own cat and decide whether to start a family. NPC cats form bonds and have kittens autonomously. Every kitten inherits alleles from both parents, so recessive traits can remain hidden for generations.</p>
+          <p>Start a family through breeding or adoption. Biological kits inherit their parents' traits, while adopted kits keep the traits they arrived with.</p>
         </div>
 
         <div class="breeding-layout">
@@ -158,7 +159,8 @@
             <select id="parentB" class="wide-select"></select>
             <div id="breedingPreview" class="genetics-preview"></div>
             <button id="breedBtn" class="button primary full">Choose to start a family</button>
-            <p class="fine-print">Your cat must be an adult and choose an unrelated adult of a different sex in this simplified version. NPC families can develop on their own in the background.</p>
+            <p class="fine-print">Choose two unrelated adults of different sexes. Pregnancy lasts two moons (60 days). Poor health and Leaf-bare raise the risk of stillbirth.</p>
+            <div id="adoptionPanel" class="profile-section"></div>
           </section>
 
           <section class="panel">
@@ -369,19 +371,24 @@
       </div>
     </footer>
   </div>
-  <script src="js/conditions.js?v=named-herbs"></script>
+  <script src="js/cat-pronouns.js"></script>
+  <script src="js/adoptions.js"></script>
+  <script src="js/conditions.js?v=medicine-cat-exam"></script>
   <script src="js/herbs.js?v=deathberry-event"></script>
-  <script src="js/weather.js?v=heat-exhaustion"></script>
+  <script src="js/weather.js?v=leaf-bare-greencough"></script>
   <script src="js/patrols.js?v=clan-social"></script>
-  <script src="js/quirks.js?v=shared-gift-quirk"></script>
-  <script src="js/story-events.js?v=pair-trust"></script>
+  <script src="js/quirks.js?v=cat-pronouns"></script>
+  <script src="js/story-events.js?v=kit-adoptions"></script>
+  <script src="js/growing-up.js?v=growing-up-conflicts"></script>
   <script src="js/gossip.js?v=clan-social"></script>
-  <script src="js/deathberry-incidents.js?v=pair-trust"></script>
-  <script src="js/clan-social.js?v=clan-social"></script>
-  <script src="js/npc-ai.js?v=clan-social"></script>
-  <script src="js/relationships.js?v=pair-trust"></script>
+  <script src="js/deathberry-incidents.js?v=cat-pronouns"></script>
+  <script src="js/clan-social.js?v=adult-rivalries"></script>
+  <script src="js/apprentice-exams.js?v=minimum-age-12"></script>
+  <script src="js/medicine-exams.js"></script>
+  <script src="js/npc-ai.js?v=medicine-cat-exam"></script>
+  <script src="js/relationships.js?v=adult-rivalries"></script>
   <script src="js/social-reactions.js?v=cat-conflicts"></script>
-  <script src="js/cat-renderer.js"></script>
-  <script src="js/game.js?v=pair-trust"></script>
+  <script src="js/cat-renderer.js?v=adult-longhair-markings"></script>
+  <script src="js/game.js?v=leaf-bare-greencough"></script>
 </body>
 </html>

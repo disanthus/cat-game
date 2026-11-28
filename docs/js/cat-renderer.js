@@ -386,6 +386,19 @@ window.CatRenderer = (() => {
         );
     }
 
+    // Source rectangles frame the ears and face on each pose's artwork.
+    const adultShorthairCrop = { x: 1790, y: 600, width: 690, height: 621 };
+    const apprenticeCrop = { x: 1540, y: 945, width: 610, height: 549 };
+    const kittenCrop = { x: 990, y: 1055, width: 625, height: 563 };
+    const iconCrops = {
+        "sh-adult": adultShorthairCrop,
+        "lh-adult": { x: 0, y: 600, width: 830, height: 747 },
+        "sh-apprentice": apprenticeCrop,
+        "lh-apprentice": apprenticeCrop,
+        "sh-kitten": kittenCrop,
+        "lh-kitten": kittenCrop
+    };
+
     function renderIcon(canvas, traits, options = {}) {
         const artworkName = options.artwork || "default";
         const coatColor = traits.coatShade || chooseCoatColor(traits.base);
@@ -432,12 +445,7 @@ window.CatRenderer = (() => {
         const ctx = canvas.getContext("2d");
         ctx.drawImage(artworkBases[artworkName].base, 0, 0);
 
-        const crop = {
-            x: 1400,
-            y: 550,
-            width: 1000,
-            height: 900
-        };
+        const crop = iconCrops[artworkName] ?? adultShorthairCrop;
 
         const croppedCanvas = document.createElement("canvas");
         croppedCanvas.width = crop.width;
@@ -719,6 +727,50 @@ window.CatRenderer = (() => {
     loadArtworkPattern("lh-adult",
         "tabby",
         "assets/cats/patterns/adult-lh-tabby.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "maskmantle",
+        "assets/cats/markings/adult-lh-maskmantle.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "piebald",
+        "assets/cats/markings/adult-lh-piebald.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "van",
+        "assets/cats/markings/adult-lh-van.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "van-2",
+        "assets/cats/markings/adult-lh-van2.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "mustache",
+        "assets/cats/markings/adult-lh-stache.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "sansa",
+        "assets/cats/markings/adult-lh-sansa.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "winter",
+        "assets/cats/markings/adult-lh-winter.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "socks-bib",
+        "assets/cats/markings/adult-lh-socks-bib.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "tuxedo",
+        "assets/cats/markings/adult-lh-tuxedo.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "socks-full",
+        "assets/cats/markings/adult-lh-socks.png"
+    );
+    loadArtworkMarking("lh-adult",
+        "white",
+        "assets/cats/markings/adult-lh-white.png"
     );
 
     // apprentice longhair

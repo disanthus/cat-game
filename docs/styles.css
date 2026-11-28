@@ -1027,6 +1027,94 @@ input {
   gap: 0;
 }
 
+#chronicleList {
+  gap: 20px;
+}
+
+.chronicle-day {
+  min-width: 0;
+  border: 1px solid rgba(198, 159, 165, 0.45);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.48);
+}
+
+.chronicle-day-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid rgba(198, 159, 165, 0.4);
+  border-radius: 11px 11px 0 0;
+  background: rgba(198, 159, 165, 0.19);
+  color: var(--deep-indigo);
+}
+
+.chronicle-day-heading h4 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.chronicle-day-season {
+  color: var(--muted);
+  font: 0.74rem "DM Mono", monospace;
+}
+
+.chronicle-day-events {
+  list-style: none;
+  margin: 0;
+  padding: 0 18px;
+}
+
+.chronicle-record {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.chronicle-record + .chronicle-record {
+  border-top: 1px solid rgba(198, 159, 165, 0.3);
+}
+
+.chronicle-record-type {
+  justify-self: start;
+  max-width: 100%;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(139, 109, 156, 0.13);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: lowercase;
+  overflow-wrap: anywhere;
+}
+
+.chronicle-record-text {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.65;
+  text-align: justify;
+  text-align-last: left;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+@media (max-width: 640px) {
+  .chronicle-day-heading,
+  .chronicle-day-events {
+    padding-inline: 12px;
+  }
+
+  .chronicle-record {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+
 .chronicle-entry {
   display: grid;
   grid-template-columns: 110px 1fr;

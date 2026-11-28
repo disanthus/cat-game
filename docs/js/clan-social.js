@@ -111,7 +111,7 @@ window.ClanSocial = (() => {
         const pupil = formerMentor(cat, other) ? cat : other;
         const mentor = pupil === cat ? other : cat;
         const description = routine === "mentor"
-            ? `${pupil.name} sought advice from their former mentor, ${mentor.name}.`
+            ? `${pupil.name} sought advice from ${CatPronouns.get(pupil).possessive} former mentor, ${mentor.name}.`
             : `${cat.name} and ${other.name} spent time in their usual spot in the shade.`;
         game.remember("clan_routine", [cat, other], { description, importance: 2 });
         return description;
@@ -124,7 +124,7 @@ window.ClanSocial = (() => {
         if (cat.relationships.mates?.includes(other.id) && other.relationships.mates?.includes(cat.id)) {
             const madeUp = !!recent(cat, ["disagreement"], other, 4);
             const description = madeUp ? `${cat.name} and ${other.name} found a quiet moment to talk through their disagreement.` :
-                `${cat.name} made time for ${other.name} after a long day at camp.`;
+                `${cat.name} made time for ${other.name} after a long day outside of camp.`;
             growBond(cat, other, 2);
             game.remember(madeUp ? "mate_repair" : "mate_affection", [cat, other], { description, importance: 3 });
             return description;
@@ -167,10 +167,10 @@ window.ClanSocial = (() => {
 
             const { cat, shared, bond } = options[0];
             const wantsSpace = ["wary", "proud"].includes(mourner.personality) && bond < 50 && !shared;
-            const departed = state.starClan?.find(cat => cat.id === lossId)?.name ?? "the clanmate they lost";
-            const description = wantsSpace ? `${cat.name} offered to sit with ${mourner.name} and gave them space when they asked for it.` :
+            const departed = state.starClan?.find(cat => cat.id === lossId)?.name ?? `the clanmate ${CatPronouns.get(mourner).subject} lost`;
+            const description = wantsSpace ? `${cat.name} offered to sit with ${mourner.name} and gave ${CatPronouns.get(mourner).object} space on request.` :
                 shared ? `${cat.name} and ${mourner.name} shared a memory of ${departed}.` :
-                    `${cat.name} kept ${mourner.name} company while they grieved for ${departed}.`;
+                    `${cat.name} kept ${mourner.name} company while ${CatPronouns.get(mourner).subject} grieved for ${departed}.`;
             if (!wantsSpace) growBond(mourner, cat, shared ? 5 : 4, 2);
             game.remember("grief_support", [mourner, cat], {
                 description, importance: shared ? 4 : 3, mournerId: mourner.id, lossId,
@@ -187,7 +187,7 @@ window.ClanSocial = (() => {
         if (state.campDispute || state.day - (state.lastCampDisputeDay ?? -20) < 10 ||
             !unfed.length || !fed.length || !game.chance(.16)) return;
         const complainant = unfed.find(cat => canAct(cat) && cat.id !== state.playerCatId &&
-            ["bold", "proud", "stubborn"].includes(cat.personality));
+            ["ambitious", "bold", "proud", "stubborn"].includes(cat.personality));
         if (!complainant) return;
         const other = fed.filter(cat => cat.age >= 6 && !cat.quarantined && !enemies(cat, complainant) &&
             game.relationship(complainant, cat) < 45).sort((a, b) =>
@@ -209,7 +209,7 @@ window.ClanSocial = (() => {
         const complainant = cats.find(cat => cat.id === dispute.complainantId);
         const other = cats.find(cat => cat.id === dispute.otherId);
         if (!complainant || !other || state.day - dispute.day > 6 ||
-            !Relationships.enmityWith(other, complainant)?.grievances.some(entry => entry.incidentId === dispute.id)) {
+            !Relationships.grudgeWith(other, complainant)?.grievances.some(entry => entry.incidentId === dispute.id)) {
             delete state.campDispute;
             return false;
         }
@@ -256,13 +256,13 @@ window.ClanSocial = (() => {
             if (!canAct(actor) || excluded.has(actor) || actor.id === state.playerCatId ||
                 !["gentle", "loyal", "helpful", "patient"].includes(actor.personality)) continue;
             const offended = cats.find(cat => cat !== actor && !cat.quarantined && game.relationship(actor, cat) >= 25 &&
-                Relationships.enmityWith(cat, actor)?.grievances.some(grievance =>
-                    !grievance.privateOwnerId && ["public_insult", "unfair_accusation"].includes(grievance.cause) &&
+                Relationships.grudgeWith(cat, actor)?.grievances.some(grievance =>
+                    !grievance.privateOwnerId && ["public_insult", "unfair_accusation", "patrol_credit"].includes(grievance.cause) &&
                     state.day - grievance.day >= 2 && state.day - grievance.day <= 14) &&
                 !recent(actor, ["made_amends"], cat, 7));
             if (!offended) continue;
-            const grievance = Relationships.enmityWith(offended, actor).grievances.find(entry =>
-                !entry.privateOwnerId && ["public_insult", "unfair_accusation"].includes(entry.cause) &&
+            const grievance = Relationships.grudgeWith(offended, actor).grievances.find(entry =>
+                !entry.privateOwnerId && ["public_insult", "unfair_accusation", "patrol_credit"].includes(entry.cause) &&
                 state.day - entry.day >= 2 && state.day - entry.day <= 14);
             const accepts = offended.id !== state.playerCatId && game.relationship(offended, actor) >= 25 &&
                 (offended.personality !== "stubborn" || game.relationship(offended, actor) >= 60);
@@ -298,7 +298,7 @@ window.ClanSocial = (() => {
                 companion = cats.find(cat => cat !== listener && cat.id !== report.heardWithId && !cat.quarantined &&
                     Gossip.knowsGossip(cat, report));
                 if (!companion) continue;
-                description = `${listener.name} privately compared what they had heard about ${subject.name} with ${companion.name}.`;
+                description = `${listener.name} privately compared what ${CatPronouns.get(listener).subject} had heard about ${subject.name} with ${companion.name}.`;
             } else if (listener.personality === "observant") {
                 const confirmed = subject.id !== state.playerCatId && game.relationship(subject, listener) >= 55 &&
                     subject.relationships.crushes?.includes(report.targetId);
@@ -306,7 +306,7 @@ window.ClanSocial = (() => {
                     `${listener.name} asked ${subject.name} about the rumor and came away without an answer.`;
             } else if (listener.personality === "loyal") {
                 if (enemies(listener, subject)) continue;
-                description = `${listener.name} quietly told ${subject.name} that others had been talking about them.`;
+                description = `${listener.name} quietly told ${subject.name} that others had been talking about ${CatPronouns.get(subject).object}.`;
                 growBond(subject, listener, 4, 1);
                 game.rememberEvent(subject, "warned_about_gossip", {
                     description, participants: [listener.id], importance: 3, privateOwnerId: subject.id
@@ -342,7 +342,7 @@ window.ClanSocial = (() => {
         if (!apprentice) return false;
         growBond(apprentice, official, 4, 1);
         game.remember("training_check_in", [official, apprentice], {
-            description: `${official.name} asked ${apprentice.name} how training had been going and offered to help if they needed it.`,
+            description: `${official.name} asked ${apprentice.name} how training had been going and offered to help if ${CatPronouns.get(apprentice).subject} needed it.`,
             importance: 3
         });
         return true;
@@ -404,7 +404,7 @@ window.ClanSocial = (() => {
         volunteer.respect = Math.min(100, (volunteer.respect ?? 50) + 2);
         mourner.energy = Math.min(100, mourner.energy + 6);
         game.remember("covered_patrol_duty", [leader, volunteer, mourner], {
-            description: `${volunteer.name} volunteered to take ${mourner.name}'s place on the patrol so they could rest. ${leader.name} agreed.`,
+            description: `${volunteer.name} volunteered to take ${mourner.name}'s place on the patrol so ${CatPronouns.get(mourner).subject} could rest. ${leader.name} agreed.`,
             importance: 3, logToChronicle: true
         });
         return patrol.map(cat => cat === mourner ? volunteer : cat);

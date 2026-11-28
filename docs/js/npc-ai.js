@@ -28,6 +28,10 @@ window.NPC = (() => {
         if (cat.health < 35 || cat.energy < 20) {
             return "rest";
         }
+        if (game.getState().prey >= 5 &&
+            (MedicineExams.trainingFocus(cat) || ApprenticeExams.trainingFocus(cat)) && game.chance(.60)) {
+            return "train";
+        }
 
         const choices = [];
 
@@ -80,6 +84,9 @@ window.NPC = (() => {
             choices.push("socialize", "socialize");
         }
 
+        if (cat.pregnancy) {
+            return game.pick(["rest", ...choices.filter(activity => activity !== "hunt" && activity !== "explore")]);
+        }
         return game.pick(choices);
     }
 
@@ -130,15 +137,15 @@ window.NPC = (() => {
             }
         } else if (activity === "train") {
             const skills = ["hunting", "fighting", "stealth", "agility", "stamina"];
-            const skill = game.pick(skills);
+            const skill = MedicineExams.trainingFocus(cat) ?? ApprenticeExams.trainingFocus(cat) ?? game.pick(skills);
 
             cat.energy = game.clamp(cat.energy - game.rand(8, 15), 0, 100);
             cat.hunger = game.clamp(cat.hunger + game.rand(4, 9), 0, 100);
             cat.experience += game.rand(1, 3);
 
             if (game.chance(0.45)) {
-                cat.skills[skill] = game.clamp((cat.skills[skill] || 1) + 1, 0, 10);
-                result = `${cat.name} practiced ${skill} and improved their skill.`;
+                cat.skills[skill] = game.clamp((cat.skills[skill] ?? 1) + 1, 0, 10);
+                result = `${cat.name} practiced ${skill} and improved ${CatPronouns.get(cat).possessive} skill.`;
             } else {
                 result = `${cat.name} spent time practicing ${skill}.`;
             }

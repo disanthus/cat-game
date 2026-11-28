@@ -47,13 +47,13 @@ window.DeathberryIncidents = (() => {
 
     function askWishes(healer, patient) {
         if (!canAskWishes(healer, patient)) return;
-        game.scene("A Quiet Moment in the Den", `${healer.name} sits beside ${patient.name} and asks what they need.`,
-            healer, [{ id: "listen", text: "Listen to their wishes" }, { id: "wait", text: "Give them some space" }], choice => {
+        game.scene("A Quiet Moment in the Den", `${healer.name} sits beside ${patient.name} and asks how to help ${CatPronouns.get(patient).object}.`,
+            healer, [{ id: "listen", text: `Listen to ${CatPronouns.get(patient).possessive} wishes` }, { id: "wait", text: `Give ${CatPronouns.get(patient).object} some space` }], choice => {
                 if (choice !== "listen") return;
                 const open = game.relationship(patient, healer) >= 25;
                 const wantsRelief = open && game.chance(["bold", "proud", "independent"].includes(patient.personality) ? .55 : .3);
-                const words = wantsRelief ? "said that if their suffering could not be eased, they wanted it to end" :
-                    open ? "asked for rest and continued care" : "wasn't ready to talk about their wishes";
+                const words = wantsRelief ? `said that if there was no easing the pain, ${CatPronouns.get(patient).subject} wanted it to end` :
+                    open ? "asked for rest and continued care" : `wasn't ready to talk about ${CatPronouns.get(patient).possessive} wishes`;
                 const description = `${patient.name} ${words}.`;
                 (patient.careWishes ??= {})[healer.id] = { day: game.state().day, wantsRelief };
                 game.rememberEvent(healer, "heard_a_patients_wishes", {
@@ -117,7 +117,7 @@ window.DeathberryIncidents = (() => {
         (state.deathberryIncidents ??= {})[incident.id] = incident;
         healer.deathberryCache--;
         healer.lastTreatmentDay = state.day;
-        const reason = { mercy: "to end their suffering", grudge: "to settle a grudge", silent: "without telling anyone why" };
+        const reason = { mercy: `to end ${CatPronouns.get(patient).possessive} suffering`, grudge: "to settle a grudge", silent: "without telling anyone why" };
         privateMemory(healer, "gave_a_deathberry", incident,
             `${healer.name} gave ${patient.name} a deathberry ${reason[motive]}.`, 5);
 
@@ -130,7 +130,7 @@ window.DeathberryIncidents = (() => {
             const direct = trained(witness);
             observe(incident, witness, direct
                 ? `${witness.name} recognized what ${healer.name} gave ${patient.name} as a deathberry.`
-                : `${witness.name} saw ${healer.name} give ${patient.name} something unusual before they died.`, 2, direct);
+                : `${witness.name} saw ${healer.name} give ${patient.name} something unusual before the patient died.`, 2, direct);
         }
         if (!severeDiagnosed(patient)) {
             for (const id of incident.mourners.slice(0, 2)) {
@@ -152,9 +152,9 @@ window.DeathberryIncidents = (() => {
             { id: "silent", text: "Feed it and keep your reason private" },
             { id: "grudge", text: "Feed it to settle a grudge" }
         ];
-        if (severeDiagnosed(patient)) choices.push({ id: "mercy", text: "Feed it to end their suffering" });
+        if (severeDiagnosed(patient)) choices.push({ id: "mercy", text: `Feed it to end ${CatPronouns.get(patient).possessive} suffering` });
         game.scene("A Choice in the Medicine Den",
-            `${patient.name} will die if ${healer.name} gives them the deathberry.`, healer, choices,
+            `${patient.name} will die if ${healer.name} gives ${CatPronouns.get(patient).object} the deathberry.`, healer, choices,
             choice => {
                 if (choice !== "cancel") return start(healer, patient, choice);
             });
@@ -246,14 +246,14 @@ window.DeathberryIncidents = (() => {
             if (choice === "explain") {
                 incident.privateExplanationTo = investigator.id;
                 privateMemory(investigator, "heard_the_healers_reason", incident,
-                    `${healer.name} shared their reason for acting. ${reasonText(incident)}`);
+                `${healer.name} shared ${CatPronouns.get(healer).possessive} reason for acting. ${reasonText(incident, healer)}`);
             }
             return `${healer.name} told ${investigator.name} what happened in private.`;
         };
         if (game.state().playerCatId === healer.id) {
             game.scene("Questions at the Medicine Den",
                 firsthand
-                    ? `${investigator.name} asks ${healer.name} what they gave ${incident.patientName} shortly before they died.`
+                    ? `${investigator.name} asks ${healer.name} what ${CatPronouns.get(healer).subject} gave ${incident.patientName} shortly before the patient died.`
                     : `${investigator.name} asks ${healer.name} what happened to ${incident.patientName}.`, healer,
                 [
                     { id: "explain", text: "Admit it and explain why" },
@@ -277,14 +277,14 @@ window.DeathberryIncidents = (() => {
             if (choice === "compare") {
                 const { observation } = incident.accounts[source.id];
                 hear(incident, witness, source.id);
-                const description = `${witness.name} compared what they saw with ${source.name}'s account. ${observation}`;
+                const description = `${witness.name} compared what ${CatPronouns.get(witness).subject} saw with ${source.name}'s account. ${observation}`;
                 privateMemory(witness, "compared_medicine_den_accounts", incident, description, 3);
                 return description;
             }
         }
 
         if (game.state().playerCatId === witness.id) {
-            const choices = [{ id: "ask", text: `Ask ${healer.name} what they gave ${incident.patientName}` }];
+            const choices = [{ id: "ask", text: `Ask ${healer.name} what ${CatPronouns.get(healer).subject} gave ${incident.patientName}` }];
             if (source) choices.push({ id: "compare", text: `Compare accounts privately with ${source.name}` });
             choices.push({ id: "leave", text: "Let it go" });
             game.scene("Something in the Medicine Den",
@@ -330,18 +330,21 @@ window.DeathberryIncidents = (() => {
     function correctAccusation(incident, investigator, healer, choice) {
         const exaggerated = choice === "exaggerate";
         const description = exaggerated
-            ? `${investigator.name} claimed a witness saw ${healer.name} collecting deathberries. The accounts they presented did not support that claim.`
+            ? `${investigator.name} claimed a witness saw ${healer.name} collecting deathberries. The accounts ${CatPronouns.get(investigator).subject} presented did not support that claim.`
             : `${investigator.name} publicly blamed ${healer.name} for ${incident.patientName}'s death before the Clan had solid proof. The accusation was set aside.`;
         game.log("story", description);
         game.grievance(healer, investigator, "unfair_medicine_den_accusation", incident.id, game.state().day);
         if (exaggerated) adjust(investigator, "respect", -6);
     }
 
-    function reasonText(incident) {
-        if (incident.motive === "mercy") return "They said they wanted to end the patient's suffering." +
-            (incident.requestedRelief ? " They told the clan the patient had asked for the pain to end." : "");
-        if (incident.motive === "grudge") return "They admitted acting out of a grudge.";
-        return "They said they had kept their reasons to themself.";
+    function reasonText(incident, healer) {
+        const pronouns = CatPronouns.get(healer);
+        if (incident.motive === "mercy") {
+            return `${incident.healerName} said ${pronouns.subject} wanted to end the patient's suffering.` +
+                (incident.requestedRelief ? " The patient had asked for the pain to end." : "");
+        }
+        if (incident.motive === "grudge") return `${incident.healerName} admitted acting out of a grudge.`;
+        return `${incident.healerName} said ${pronouns.subject} had kept ${pronouns.possessive} reasons to ${pronouns.reflexive}.`;
     }
 
     function denialBondLoss(tie, mourner, apprentice, witness) {
@@ -364,8 +367,8 @@ window.DeathberryIncidents = (() => {
         const deniedAtHearing = choice === "deny";
         const description = `The clan learned that ${incident.healerName} gave ${incident.patientName} a deathberry.` +
             (deniedAtHearing ? ` ${incident.healerName} denied it even after the Clan heard firsthand evidence.` :
-                explained ? ` ${reasonText(incident)}` : "");
-        if (patient) patient.deathCause = `${patient.name} died after ${incident.healerName} gave them a deathberry.`;
+                explained ? ` ${reasonText(incident, healer)}` : "");
+        if (patient) patient.deathCause = `${patient.name} died after ${incident.healerName} gave ${CatPronouns.get(patient).object} a deathberry.`;
         game.log("story", description);
 
         const apprentice = healer && game.apprentice(healer);
@@ -397,7 +400,7 @@ window.DeathberryIncidents = (() => {
                     incident.id, state.day, { strength: denialLoss || grudge || betrayed ? 2 : 1 });
             }
             const betrayal = betrayed && healer
-                ? `${cat.name} had believed ${healer.name}'s denial. Learning the truth shattered their trust in ${healer.name}.`
+                ? `${cat.name} had believed ${healer.name}'s denial. Learning the truth shattered ${CatPronouns.get(cat).possessive} trust in ${healer.name}.`
                 : "";
             if (betrayal) {
                 Relationships.adjustTrust(cat, healer, -45);
@@ -406,7 +409,7 @@ window.DeathberryIncidents = (() => {
             let reaction = "";
             if (denialLoss) {
                 if (mourner) reaction = `${cat.name} said ${incident.patientName} deserved the truth, then walked away.`;
-                else if (id === apprentice?.id) reaction = `${cat.name} stepped away from their mentor and asked to leave the hearing.`;
+                else if (id === apprentice?.id) reaction = `${cat.name} stepped away from ${CatPronouns.get(cat).possessive} mentor and asked to leave the hearing.`;
                 else reaction = `${cat.name} spoke up. “We heard what happened. How can you still deny it?”`;
                 reactions.push(reaction);
             }
@@ -498,14 +501,14 @@ window.DeathberryIncidents = (() => {
             if (choice === "transfer" && alternative && game.canTakeApprentice(alternative)) {
                 return game.transferApprentice(alternative, apprentice);
             }
-            const description = `${apprentice.name} chose to stay with ${healer.name} and help review their work.`;
+            const description = `${apprentice.name} chose to stay with ${healer.name} and help review ${CatPronouns.get(healer).possessive} work.`;
             game.log("training", description);
             return description;
         }
         if (game.state().playerCatId === apprentice.id) {
-            const choices = [{ id: "stay", text: "Stay and help review their work" }];
+            const choices = [{ id: "stay", text: `Stay and help review ${CatPronouns.get(healer).possessive} work` }];
             if (alternative) choices.push({ id: "transfer", text: `Train with ${alternative.name}` });
-            game.scene("An Apprentice's Decision", `${apprentice.name} must decide how to continue their training.`,
+            game.scene("An Apprentice's Decision", `${apprentice.name} must decide how to continue ${CatPronouns.get(apprentice).possessive} training.`,
                 apprentice, choices, resolve);
             return true;
         }
@@ -524,7 +527,7 @@ window.DeathberryIncidents = (() => {
             game.setRelationship(cat, healer, game.relationship(cat, healer) + 5);
             game.resolveGrievance(cat, healer, incident.id);
         }
-        game.log("story", `The clan finished reviewing ${healer.name}'s care. Though the Clan will never forget what they did, they still rely on ${healer.name} expertise. After some debate, the Clan agreed to let them return to normal duties.`);
+        game.log("story", `The clan finished reviewing ${healer.name}'s care. Though the Clan will never forget what ${CatPronouns.get(healer).subject} did, camp still relies on ${healer.name}'s expertise. After some debate, the Clan agreed to let ${CatPronouns.get(healer).object} return to normal duties.`);
     }
 
     function isVictimOf(healerId, patientId) {
@@ -541,19 +544,19 @@ window.DeathberryIncidents = (() => {
             const question = incident.motive === "mercy"
                 ? "Did you ever care about me, or were you always a foxheart?"
                 : "Did you think I wouldn't remember what you gave me?";
-            const vision = `${healer.name} dreamed they were standing in front of the sickbeds. ${incident.patientName} lay in the nest before them, alive and alert as they had once been. “${question}”`;
+            const vision = `${healer.name} dreamed of standing in front of the sickbeds. ${incident.patientName} lay in the nest before ${CatPronouns.get(healer).object}, alive and alert. “${question}”`;
             function wake(choice) {
                 if (incident.nightmareDay != null) return;
                 incident.nightmareDay = state.day;
                 const ending = choice === "answer"
-                    ? `${healer.name} tried to answer, but the den went dark before they could speak. Before they wake up, they realize all the stars have disappeared from the night sky outside.`
-                    : `${healer.name} flattened their ears and turned away, ignoring the chorus of whispers behind them. Before they reach the den's exit, they wake up.`;
+                    ? `${healer.name} tried to answer, but the den went dark before ${CatPronouns.get(healer).subject} could speak. Just before waking, ${healer.name} realized all the stars have disappeared from the night sky outside.`
+                    : `${healer.name} flattened ${CatPronouns.get(healer).possessive} ears and turned away from the whispers. The dream ended before ${CatPronouns.get(healer).subject} reached the den's exit.`;
                 privateMemory(healer, "deathberry_nightmare", incident, `${vision} ${ending}`, 5);
                 return ending;
             }
             if (healer.id === state.playerCatId) {
                 game.scene("The Empty Nest", vision, healer, [
-                    { id: "answer", text: "Try to answer them" },
+                    { id: "answer", text: `Try to answer ${incident.patientName}` },
                     { id: "turn_away", text: "Turn away" }
                 ], wake);
                 return true;
@@ -569,16 +572,16 @@ window.DeathberryIncidents = (() => {
             incident.aftermath[cat.id]) return false;
         const earliest = cat.id === incident.healerId ? incident.day : incident.publicDay;
         if (game.state().day <= earliest || game.state().day > earliest + reviewDays) return false;
-        game.scene("After the Vigil", `${cat.name} sits alone after remembering ${incident.patientName}. What does the silence of StarClan mean to them?`,
+        game.scene("After the Vigil", `${cat.name} sits alone after remembering ${incident.patientName}. What does the silence of StarClan mean to ${CatPronouns.get(cat).object}?`,
             cat, [
                 { id: "comfort", text: "Take comfort in StarClan's silence" },
                 { id: "doubt", text: "Question why StarClan stayed silent" },
-                { id: "quiet", text: "Remember them quietly" }
+                { id: "quiet", text: `Remember ${incident.patientName} quietly` }
             ], choice => {
                 incident.aftermath[cat.id] = true;
                 adjust(cat, "faith", choice === "comfort" ? 3 : choice === "doubt" ? -3 : 0);
                 const reflection = {
-                    comfort: "took comfort in the thought that StarClan's silence meant they approved of their decision",
+                    comfort: `took comfort in the thought that StarClan’s silence meant approval of ${CatPronouns.get(cat).possessive} decision`,
                     doubt: "questioned why StarClan had stayed silent",
                     quiet: `sat quietly with the memory of ${incident.patientName}`
                 };

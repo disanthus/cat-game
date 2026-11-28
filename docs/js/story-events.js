@@ -8,17 +8,26 @@ window.StoryEvents = (() => {
         game = dependencies;
     }
 
-    function buildPatrolConflict(actor, other, enmity) {
+    function offerRescuerAdoption(event) {
+        const rescue = event.choices.find(choice => choice.id === "bring_kit_home");
+        return { ...event, choices: [rescue, {
+            ...rescue, id: "adopt_rescued_kit", text: "Bring the kit home and offer to adopt",
+            outcome: "{patrol} brought the kit to camp and offered to raise the kit."
+        }, ...event.choices.filter(choice => choice !== rescue)] };
+    }
+
+    function buildPatrolConflict(actor, other, enmity, rivalry) {
+        const otherPronouns = CatPronouns.get(other);
         if (enmity) {
             return {
                 id: "patrol_trust",
                 pairCooldown: 5,
                 title: "Giving credit",
-                description: `Back in camp, ${other.name} tells the patrol leader that ${actor.name} spotted the trail no one else noticed. ${other.name} could easily have claimed the credit.`,
+                description: `Back in camp, ${other.name} tells the patrol leader that ${actor.name} secured a hunting trail that no one else noticed. ${other.name} could easily have claimed the credit.`,
                 decisionMaker: "actor",
                 choices: [
-                    { id: "accept", text: "Give them a chance", outcome: `${actor.name} thanked ${other.name} for giving them credit. It was a start.` },
-                    { id: "doubt", text: "Keep your distance", outcome: `${actor.name} let ${other.name} finish speaking and kept their distance.` }
+                    { id: "accept", text: `Give ${otherPronouns.object} a chance`, outcome: `${actor.name} thanked ${other.name} for giving ${CatPronouns.get(actor).object} credit. It was a start.` },
+                    { id: "doubt", text: "Keep your distance", outcome: `${actor.name} let ${other.name} finish speaking and kept ${CatPronouns.get(actor).possessive} distance, wary of ${other.name}'s true intentions.` }
                 ]
             };
         }
@@ -26,12 +35,15 @@ window.StoryEvents = (() => {
             id: "patrol_rivalry",
             pairCooldown: 5,
             title: "Keeping score",
-            description: `On the way back to camp, ${actor.name} wonders whether ${other.name} noticed how often they tried to find prey first.`,
+            description: rivalry?.kind === "former_apprentice"
+                ? `The patrol returns to camp, and ${actor.name} remembers competing with ${other.name} for praise back when they were apprentices. Now the Clan is waiting to hear how the patrol went.`
+                : `Back in camp, the Clan asks how the patrol went. ${actor.name} and ${other.name} both had a paw in getting everyone home, and everyone is listening.`,
             decisionMaker: "actor",
             choices: [
-                { id: "rematch", text: "Challenge them to a rematch", outcome: `${actor.name} challenged ${other.name} to see who could catch the most prey on their next hunt.` },
-                { id: "concede", text: "Give them credit and drop the contest", outcome: `${actor.name} praised ${other.name}'s tracking and let the contest go for now.` },
-                { id: "accuse", text: "Accuse them of spoiling the hunt", outcome: `${actor.name} blamed ${other.name} for messing up the hunt. ${other.name} took the accusation personally.` }
+                { id: "rematch", text: `Challenge ${otherPronouns.object} to a rematch`, outcome: `${actor.name} challenged ${other.name} to see who could catch the most prey on their next hunt.` },
+                { id: "concede", text: `Give ${otherPronouns.object} credit`, outcome: `${actor.name} told the Clan how much ${other.name} helped and let the contest go for now.` },
+                { id: "claim", text: "Take the praise for yourself", outcome: `${actor.name} told the story without mentioning ${other.name}'s help. ${other.name} noticed.` },
+                { id: "accuse", text: `Accuse ${otherPronouns.object} of spoiling the hunt`, outcome: `${actor.name} blamed ${other.name} for messing up the hunt. ${other.name} took the accusation personally.` }
             ]
         };
     }
@@ -78,7 +90,7 @@ window.StoryEvents = (() => {
                     condition: damage >= 17 ? "brokenLeg" : "scrape",
                     chance: damage >= 17 ? .65 : .6
                 });
-                outcome = `${preparation}${names} encounter a ${predator}. ${injured.name} loses ${damage} health during the retreat.${injured.health > damage ? "" : ` ${injured.name} dies from their injuries.`}`;
+                outcome = `${preparation}${names} encounter a ${predator}. ${injured.name} loses ${damage} health during the retreat.${injured.health > damage ? "" : ` ${injured.name} dies from ${CatPronouns.get(injured).possessive} injuries.`}`;
             }
         } else if (roll < predatorChance + FOOTPRINTS_RULES.otherCatChance) {
             const stranger = pick(["loner", "kittypet", "rogue"]);
@@ -120,6 +132,115 @@ window.StoryEvents = (() => {
         clan_argument: 5,
         clan_reconciliation: 3,
         clan_fight: 8
+    }
+
+    const APPRENTICE_PAIR_COOLDOWN = 16;
+    const APPRENTICE_EVENTS = [
+        {
+            id: "apprentice_pawprints",
+            title: "Two Sets of Pawprints",
+            description: "{apprentice} and {partner} lose a trail in a muddied clearing. After some investigation, they see there are two sets of prints leading in different directions. A fallen log marks the fork between the two sets.",
+            choices: [
+                ["Compare what you noticed", "{apprentice} spots a bent reed while {partner} points out water seeping into an older print. Together they pick up the trail again.", 4],
+                ["Search both sides and meet at the fallen log", "They come back with different clues and piece the trail together by the fallen log.", 2]
+            ]
+        },
+        {
+            id: "apprentice_moss",
+            title: "A Den Full of Moss",
+            description: "Rain is coming, and a tear in the apprentices’ den has left {partner}'s nest exposed. {apprentice} finds a dry bundle of moss by the entrance.",
+            choices: [
+                ["Move the nests and share the dry moss", "The apprentices drag their nests under the thickest patch of brambles and line them with fresh, dry moss. They stay up listening to the first drops hit the roof, exchanging stories about their training today.", 4],
+                ["Patch the roof together", "{partner} holds the brambles apart while {apprentice} wedges moss into the exposed spaces. By the time it rains, both nests are dry.", 3]
+            ]
+        },
+        {
+            id: "apprentice_trade_lessons",
+            title: "Trade a Lesson",
+            adultRole: "mentor",
+            description: "{adult} asks {apprentice} and {partner} to teach each other one trick before the next training session.",
+            choices: [
+                ["Take turns teaching", "{apprentice} shows {partner:object} how to step through dead foliage without making a sound. {partner} shows {apprentice:object} how to wrestle a cat into a pin.", 4],
+                ["Practice the hardest move together", "The apprentices awkwardly work through the same fighting move until one of them gets it. {adult} gives them time to help each other try again.", 3]
+            ]
+        },
+        {
+            id: "apprentice_camp_watch",
+            title: "The Dusk Watch",
+            adultRole: "officer",
+            description: "Before dusk, {adult} asks {apprentice} and {partner} to watch the camp entrance together. A rustle in the bracken is their first chance to decide how to handle a surprise.",
+            choices: [
+                ["Listen together before reporting", "They decide to wait and listen before calling {adult}. Sitting in silence together, they eventually recognize the sound to be the soft footfalls of a returning patrol. {adult} thanks both apprentices for keeping a steady watch.", 4],
+                ["Send one apprentice to report while the other watches", "One apprentice diligently keeps watch while the other fetches {adult}. When the patrol steps out of the bracken, they agree their signal worked.", 3]
+            ]
+        }
+    ];
+
+    function findApprenticeStory(cats, playerCatId) {
+        const history = getStoryHistory();
+        if (APPRENTICE_EVENTS.some(event => getCurrentDay() - (history.eventCooldowns[event.id] ?? -Infinity) < 4)) {
+            return null;
+        }
+
+        const available = cats.filter(cat => cat.alive && !cat.quarantined);
+        const apprentices = available.filter(cat => cat.rank === "Apprentice");
+        if (apprentices.length < 2) return null;
+        const officers = available.filter(cat => cat.rank === "Leader" || cat.rank === "Deputy");
+        const candidates = [];
+        for (const [index, first] of apprentices.entries()) {
+            for (const second of apprentices.slice(index + 1)) {
+                if (Relationships.enmityWith(first, second) || Relationships.enmityWith(second, first)) continue;
+                const [apprentice, partner] = second.id === playerCatId ? [second, first] : [first, second];
+                for (const event of APPRENTICE_EVENTS) {
+                    if (!canPairExperienceEvent({ id: event.id, pairCooldown: APPRENTICE_PAIR_COOLDOWN }, apprentice, partner)) {
+                        continue;
+                    }
+                    const adults = event.adultRole === "mentor"
+                        ? available.filter(cat => cat !== apprentice && cat !== partner &&
+                            (cat.id === apprentice.mentorId || cat.id === partner.mentorId))
+                        : officers;
+                    const adult = event.adultRole && (adults.find(cat => cat.id === playerCatId) ?? adults[0]);
+                    if (event.adultRole && !adult) continue;
+                    candidates.push({ event, participants: { apprentice, partner, ...(adult && { adult }) } });
+                }
+            }
+        }
+        if (!candidates.length) return null;
+        const playerScenes = candidates.filter(entry => involvesPlayer(entry.participants, playerCatId));
+        const pool = playerScenes.length && game.chance(.65) ? playerScenes : candidates;
+        const { event, participants } = pool[game.rand(0, pool.length - 1)];
+        const choices = event.choices.map(([text, outcome, bond], index) => ({
+            id: index === 0 ? "together" : "share_duty",
+            text,
+            outcome,
+            effects: [{ type: "apprentice_bond", eventId: event.id, bond, description: outcome }]
+        }));
+        return {
+            participants,
+            event: {
+                ...event,
+                decisionMaker: participants.adult?.id === playerCatId ? "adult" : "apprentice",
+                npcChoice: game.chance(.7) ? "together" : "share_duty",
+                choices
+            }
+        };
+    }
+
+    function resolveApprenticeBond({ eventId, bond, description }, participants) {
+        const { apprentice, partner } = participants;
+        const firstBond = game.relationship(apprentice, partner);
+        const secondBond = game.relationship(partner, apprentice);
+        Relationships.setRelationship(apprentice, partner,
+            firstBond + Relationships.routineBondGain(firstBond, bond),
+            secondBond + Relationships.routineBondGain(secondBond, bond));
+        if (bond >= 4) {
+            Relationships.adjustTrust(apprentice, partner, 2);
+            Relationships.adjustTrust(partner, apprentice, 2);
+        }
+        recordPairEvent(eventId, apprentice, partner);
+        const outcome = getDialogueText(description, participants);
+        game.recordCatEvent(eventId, [apprentice, partner], { description: outcome, importance: 3 });
+        return outcome;
     }
 
     const events = [
@@ -165,7 +286,7 @@ window.StoryEvents = (() => {
             title: "A Moonlit Confession",
             category: "romance",
             description:
-                "Under the moonlight, one cat quietly admits that their feelings for another clanmate have become difficult to ignore.",
+                "Under the moonlight, {confessor} finds it hard to ignore {confessor:possessive} feelings for {target}.",
 
             requiresCats: 2,
             participantType: "confession_pair",
@@ -175,11 +296,11 @@ window.StoryEvents = (() => {
                 start: {
                     speaker: "confessor",
                     decisionMaker: "confessor",
-                    text: "{confessor} asks {target} to meet them at moonhigh. As they sit together, {target} can tell something is on {confessor}'s mind. After a heartbeat, {confessor} finally makes a decision.",
+                    text: "{confessor} asks {target} to meet {confessor:object} at moonhigh. As they sit together, {target} can tell something is on {confessor}'s mind. After a heartbeat, {confessor} finally makes a decision.",
                     // TODO: add personality text
                     personalityText: {
                         bold:
-                            "{confessor} arrives with their tail high, buzzing with a nervous excitement that even {target} can feel from a tail-length away. Without any more pretense, {confessor} speaks.",
+                            "{confessor} arrives with {confessor:possessive} tail high, buzzing with a nervous excitement that even {target} can feel from a tail-length away. Without any more pretense, {confessor} speaks.",
                         gentle:
                             "",
                         curious:
@@ -187,13 +308,13 @@ window.StoryEvents = (() => {
                         patient:
                             "",
                         helpful:
-                            "{confessor} arrives with prey, admitting they thought {target} might be hungry. After sharing a few bites, {confessor} raises their head and gazes intently at {target} -- like they have something on their mind.",
+                            "{confessor} arrives with prey, admitting {confessor:subject} thought {target} might be hungry. After sharing a few bites, {confessor} raises {confessor:possessive} head and gazes intently at {target} -- as if something is on {confessor:possessive} mind.",
                         wary:
-                            "{target} notices that {confessor} looks especially nervous tonight, shuffling their paws and glancing around furtively like they're worried they're being watched. {confessor} seems like they might lose their nerve at any moment.",
+                            "{target} notices that {confessor} looks especially nervous tonight, shuffling {confessor:possessive} paws and glancing around as if worried about being watched. {confessor} seems like {confessor:subject} might lose {confessor:possessive} nerve at any moment.",
                         playful:
-                            "{confessor} bumps their shoulder against {target}'s as they settle in close beside them. Their tailtip taps an easygoing rhythm against the ground, but there's a spark of uneasy in {confessor}'s face.",
+                            "{confessor} bumps {confessor:possessive} shoulder against {target}'s as the two settle in close. {confessor:Possessive} tailtip taps an easygoing rhythm against the ground, but there's a spark of uneasy in {confessor}'s face.",
                         proud:
-                            "{confessor} sits primly before {target}, tail coiled tightly over their forepaws.",
+                            "{confessor} sits primly before {target}, tail coiled tightly over {confessor:possessive} forepaws.",
                         observant:
                             "",
                         stubborn:
@@ -233,7 +354,7 @@ window.StoryEvents = (() => {
                         helpful:
                             "",
                         wary:
-                            "\"I feel safe with you, {target}, in a way I've never felt with any other cat,\" {confessor} admits, the words rushing from their mouth before their courage can falter. Ears red, {confessor} looks away. \"And...I like you. I *love* you, i think.\"\n",
+                            "\"I feel safe with you, {target}, in a way I've never felt with any other cat,\" {confessor} admits, the words rushing from {confessor:possessive} mouth before {confessor:possessive} courage can falter. Ears red, {confessor} looks away. \"And...I like you. I *love* you, i think.\"\n",
                         playful:
                             "",
                         proud:
@@ -261,7 +382,7 @@ window.StoryEvents = (() => {
 
                 accept: {
                     speaker: "target",
-                    text: "{target} bumps their forehead against {confessor}'s cheek. \"I've been *waiting* for you to say that.\"",
+                    text: "{target} bumps {target:possessive} forehead against {confessor}'s cheek. \"I've been *waiting* for you to say that.\"",
                     // TODO: add personality text
                     effects: [
                         { type: "relationship", value: 20 },
@@ -286,7 +407,7 @@ window.StoryEvents = (() => {
                         bold:
                             "{target} frowns. \"I like you better as a friend. Sorry.\"",
                         gentle:
-                            "\"I... don't feel the same way. I'm sorry.\" {target} brushes their shoulder against {confessor}'s as a comforting gesture. \"But I appreciate the courage it took to tell me this. I hope we can stay friends.\"",
+                            "\"I... don't feel the same way. I'm sorry.\" {target} brushes {target:possessive} shoulder against {confessor}'s as a comforting gesture. \"But I appreciate the courage it took to tell me this. I hope we can stay friends.\"",
                         curious:
                             "",
                         patient:
@@ -294,9 +415,9 @@ window.StoryEvents = (() => {
                         helpful:
                             "",
                         wary:
-                            "{target} hesitates, a small frown forming on their face. The rejection there comes a beat before they finally muster the courage to verbalize it: \"I'm sorry, {confessor}. I just-- we can't be together. I'm sorry.\"",
+                            "{target} hesitates, a small frown forming on {target:possessive} face. A heartbeat passes before {target} gathers the courage to say it: \"I'm sorry, {confessor}. I just-- we can't be together. I'm sorry.\"",
                         playful:
-                            "{target} laughs. When {confessor} doesn't start laughing along with them, {target}'s face falls. \"Oh, you're serious?!\" Embarrassment flushes their ears red. \"Sorry, {confessor}, but ... I just like us better as friends.\"",
+                            "{target} laughs. When {confessor} doesn't start laughing along with {target:object}, {target}'s face falls. \"Oh, you're serious?!\" Embarrassment flushes {target:possessive} ears red. \"Sorry, {confessor}, but ... I just like us better as friends.\"",
                         proud:
                             "{target} scoffs. \"You? And me? No way. Not even in your dreams.\"",
                         observant:
@@ -320,7 +441,7 @@ window.StoryEvents = (() => {
 
                 secret: {
                     speaker: "confessor",
-                    text: "{confessor} looks away and flattens their ears. \"Actually, maybe we can talk about it another time...\"",
+                    text: "{confessor} looks away and flattens {confessor:possessive} ears. \"Actually, maybe we can talk about it another time...\"",
                     // TODO: add personality text
                     effects: [
                         {
@@ -342,7 +463,7 @@ window.StoryEvents = (() => {
             title: "Words That Sting",
             category: "drama",
             description:
-                "A cat overhears two clanmates laughing together and becomes convinced they are being deliberately excluded.",
+                "{jealous_cat} overhears two clanmates laughing together and suspects the two left {jealous_cat:object} out on purpose.",
             requiresCats: 2,
             participants: ["jealous_cat", "clanmate"],
             decisionMaker: "jealous_cat",
@@ -353,7 +474,7 @@ window.StoryEvents = (() => {
                     id: "confront",
                     text: "Confront the clanmates",
                     outcome:
-                        "{jealous_cat} sets their jaw and storms over to confront the two cats. Their laughter falls away as {jealous_cat}'s shadow passes over their loafing silhouettes. When {jealous_cat} confronts them, {clanmate} becomes defensive and accuses {jealous_cat} of eavesdropping. The conversation quickly devolves into an argument, further straining the relationship between {jealous_cat} and {clanmate}.",
+                        "{jealous_cat} sets {jealous_cat:possessive} jaw and storms over to confront the two cats. Their laughter falls away as {jealous_cat}'s shadow passes over their loafing silhouettes. When {jealous_cat} confronts them, {clanmate} becomes defensive and accuses {jealous_cat} of eavesdropping. The conversation quickly devolves into an argument, further straining the relationship between {jealous_cat} and {clanmate}.",
                     effects: [
                         { type: "relationship", value: "negative" },
                         { type: "memory", value: "hurtful_argument", importance: 3 }
@@ -363,7 +484,7 @@ window.StoryEvents = (() => {
                     id: "talk_privately",
                     text: "Talk privately with another clanmate",
                     outcome:
-                        "After a heartbeat, {jealous_cat} flattens their ears and turns away from their laughing clanmates, determined not to let their hurt feelings turn into explosive impulsivity. Later, they meet with {confidant} to talk about what happened. {confidant} offers reassurance and a new perspective on the situation, soothing {jealous_cat} to some degree.",
+                        "After a heartbeat, {jealous_cat} flattens {jealous_cat:possessive} ears and turns away from the laughing clanmates, determined to keep {jealous_cat:possessive} hurt feelings in check. Later, {jealous_cat} meets with {confidant} to talk about what happened. {confidant} offers reassurance and a new perspective on the situation, soothing {jealous_cat} to some degree.",
                     effects: [
                         { type: "relationship", value: "positive" },
                         { type: "memory", value: "supportive_conversation", importance: 2 }
@@ -419,7 +540,7 @@ window.StoryEvents = (() => {
             title: "The Broken Ground",
             category: "danger",
             description:
-                "The ground suddenly gives way with a rumble. Most of the patrol manages to scrabble out of the way, but one clanmate is barely hanging on, their claws clinging desperately to the rock.",
+                "The ground suddenly gives way with a rumble. Most of the patrol manages to scramble clear, but {victim} is barely hanging on, {victim:possessive} claws clinging to the rock.",
 
             requiresCats: 2,
             participants: ["rescuer", "victim"],
@@ -440,7 +561,7 @@ window.StoryEvents = (() => {
             title: "A Final Goodbye",
             category: "emotional",
             description:
-                "An aging clanmate asks someone they trust to sit beside them. They have something important left to say.",
+                "{elder} asks {confidant} to sit beside {elder:object}. The elder has something important left to say.",
 
             requiresCats: 2,
             participants: ["elder", "confidant"],
@@ -460,9 +581,9 @@ window.StoryEvents = (() => {
                 },
                 {
                     id: "give_space",
-                    text: "Give them some quiet",
+                    text: "Give {elder:object} some quiet",
                     outcome:
-                        "The cat respects their clanmate's wish for solitude, though they wonder afterward whether they should have stayed.",
+                        "{confidant} respects {elder}'s wish for solitude and leaves, wondering whether staying would have helped.",
                     effects: [
                         { type: "memory", value: "missed_goodbye" }
                     ]
@@ -476,7 +597,7 @@ window.StoryEvents = (() => {
     events.push({
         id: "known_admirer",
         title: "A Conversation About Feelings",
-        description: "After learning who has feelings for them, a cat asks their admirer for a private conversation.",
+        description: "After learning that {confessor} has feelings for {target:object}, {target} asks for a private conversation.",
         category: "romance",
         participantType: "known_admirer_pair",
         requiresCats: 2,
@@ -503,7 +624,7 @@ window.StoryEvents = (() => {
             },
             reject: {
                 speaker: "target",
-                text: "{target} gently explains that they don't feel the same way. {confessor} listens, disappointed but grateful for an honest conversation.",
+                text: "{target} gently explains that the feelings aren't mutual. {confessor} listens, disappointed but grateful for an honest conversation.",
                 // TODO: personality text
                 effects: [
                     { type: "relationship", value: -15 },
@@ -517,7 +638,7 @@ window.StoryEvents = (() => {
     events.push({
         id: "unexpected_feelings",
         title: "Unexpected Feelings",
-        description: "A cat with a mate finds themselves thinking about another clanmate.",
+        description: "{admirer} has a mate but catches {admirer:reflexive} thinking about {interest}.",
         category: "romance",
         participantType: "outside_crush_pair",
         pairCooldown: 60,
@@ -525,10 +646,10 @@ window.StoryEvents = (() => {
             start: {
                 speaker: "admirer",
                 decisionMaker: "admirer",
-                text: "After sharing prey with {interest}, {admirer} catches themselves hoping they can do it again tomorrow. The thought catches them off guard. When did it start feeling like more than friendship?",
+                text: "After sharing prey with {interest}, {admirer} catches {admirer:reflexive} hoping for another chance tomorrow. The thought catches {admirer:object} off guard. When did it start feeling like more than friendship?",
                 choices: [
                     { text: "Privately acknowledge the crush", next: "acknowledge" },
-                    { text: "Ask to see them in secret", next: "private_offer", requiresReciprocalCrush: true },
+                    { text: "Ask to see {interest:object} in secret", next: "private_offer", requiresReciprocalCrush: true },
                     { text: "Let the feeling pass", next: "move_on" }
                 ]
             },
@@ -552,7 +673,7 @@ window.StoryEvents = (() => {
             },
             acknowledge: {
                 speaker: "admirer",
-                text: "{admirer} admits to themselves that they have feelings for {interest} and keeps it private.",
+                text: "{admirer} admits to {admirer:reflexive} that the feelings for {interest} are real and keeps it private.",
                 effects: [
                     { type: "add_crush", from: "admirer", to: "interest" },
                     { type: "memory", value: "outside_crush", importance: 3 }
@@ -585,20 +706,22 @@ window.StoryEvents = (() => {
     };
     const FIGHT_INSTIGATORS = new Set(["bold", "curious", "proud", "stubborn", "ambitious"]);
     const FIGHT_GRIEVANCES = {
-        hurtful_rumor: "the rumor that {other} had mocked them",
-        false_rumor: "a false rumor they blamed on {other}",
-        unfair_accusation: "{other}'s accusation that they had spoiled a hunt",
-        fresh_kill_dispute: "{other} calling them out over how fresh-kill was shared",
+        hurtful_rumor: "the rumor that {other} had mocked {instigator:object}",
+        false_rumor: "a false rumor blamed on {other}",
+        unfair_accusation: "{other}'s accusation that {instigator:subject} had spoiled a hunt",
+        fresh_kill_dispute: "{other} calling {instigator:object} out over how fresh-kill was shared",
         unfair_medicine_den_accusation: "{other}'s public accusation about a death in the medicine den",
-        betrayal_of_care: "what they'd learned about {other}'s treatment of a patient",
-        public_insult: "{other} insulting them in front of their clanmates"
+        betrayal_of_care: "what {instigator:subject} had learned about {other}'s treatment of a patient",
+        public_insult: "{other} insulting {instigator:object} in front of the Clan",
+        patrol_credit: "{other} taking all the credit for a patrol"
     };
 
     function fightOpening(instigator, other, playerCatId) {
         const grievance = window.Relationships.enmityWith(instigator, other)?.grievances?.reduce((chosen, entry) =>
             !chosen || entry.strength > chosen.strength || (entry.strength === chosen.strength && entry.day >= chosen.day)
                 ? entry : chosen, null);
-        const reason = grievance && FIGHT_GRIEVANCES[grievance.cause]?.replaceAll("{other}", other.name);
+        const template = grievance && FIGHT_GRIEVANCES[grievance.cause];
+        const reason = template && getDialogueText(template, { instigator, other });
         const reasonText = reason ? `${instigator.name} was still angry about ${reason}.` : "";
         const privateReason = reasonText && grievance.privateOwnerId
             ? { ownerId: grievance.privateOwnerId, text: reasonText } : null;
@@ -677,7 +800,9 @@ window.StoryEvents = (() => {
                 window.Relationships.enmityWith(second, first);
             const mutualRivals = window.Relationships.rivalriesWith(first, second).length &&
                 window.Relationships.rivalriesWith(second, first).length;
-            if (!mutualEnemies && !mutualRivals && Math.min(firstBond, secondBond) > -60) return null;
+            const grudge = window.Relationships.grudgeWith(first, second) || window.Relationships.grudgeWith(second, first);
+            const tension = Math.min(firstBond, secondBond);
+            if (!mutualEnemies && !mutualRivals && tension > (grudge ? 20 : -60)) return null;
 
             const [instigator, other] = firstBond < secondBond ||
                 (firstBond === secondBond && Math.random() < .5) ? [first, second] : [second, first];
@@ -716,7 +841,7 @@ window.StoryEvents = (() => {
                                 { text: responder === "instigator" ? "Press the accusation" : "Snap back", next: "escalate" }
                             ]
                         },
-                        calm: finish(`{${responder}} lowered their voice. ${reconcileLine} The two cats agreed to give each other some room.`, 2),
+                        calm: finish(`{${responder}} lowered {${responder}:possessive} voice. ${reconcileLine} The two cats agreed to give each other some room.`, 2),
                         leave: finish(`{${responder}} walked away mid-argument. Neither cat felt heard.`, -2),
                         escalate: finish(`{${responder}} said {${opponent}} only cared about themself. The words carried across camp.`, -8, {
                             type: "argument_grievance", from: opponent, to: responder, incidentId
@@ -752,7 +877,7 @@ window.StoryEvents = (() => {
                             text: "{peacemaker} finds {clanmate} alone by the edge of camp. It's a quiet moment to bring up what happened.",
                             choices: [
                                 { text: "Bring up the argument", next: "apology" },
-                                { text: "Give them more space", next: "leave" }
+                                { text: "Give {clanmate:object} more space", next: "leave" }
                             ]
                         },
                         apology: {
@@ -761,7 +886,7 @@ window.StoryEvents = (() => {
                             clanConflict: "accept",
                             text: '"I keep thinking about the way we left things, {clanmate}. I could have handled it better. Could we talk?"',
                             choices: [
-                                { text: "Hear them out", next: "reconcile" },
+                                { text: "Hear {clanmate:object} out", next: "reconcile" },
                                 { text: "Say you still need time", next: "refuse" }
                             ]
                         },
@@ -775,7 +900,7 @@ window.StoryEvents = (() => {
                         },
                         leave: { text: "{peacemaker} decides to leave {clanmate} alone for now." },
                         refuse: {
-                            text: "{clanmate} says they need more time. {peacemaker} respects that and gives them space.",
+                            text: "{clanmate} asks for more time. {peacemaker} respects that and gives {clanmate:object} space.",
                             effects: [{ type: "memory", value: "clan_reconciliation_deferred", importance: 2 }]
                         }
                     }
@@ -791,13 +916,13 @@ window.StoryEvents = (() => {
         const agility = CatConditions.skill(rescuer, "agility");
         const runner = ClanPatrols.role(candidates.filter(cat => cat !== rescuer && cat !== victim), "stamina")?.lead;
         const footing = slipping
-            ? `${victim.name} is losing their grip.`
-            : `${victim.name} has found a ledge wide enough to brace against.`;
+            ? `${victim.name} is losing ${CatPronouns.get(victim).possessive} grip.`
+            : `${victim.name} has found a ledge wide enough to brace ${CatPronouns.get(victim).possessive} hind paws on.`;
         const skillClue = Math.max(climbing, agility) >= 5
-            ? `${rescuer.name} is steady on steep ground.`
+            ? `${rescuer.name} is steady even on steep ground.`
             : `${rescuer.name} has little practice on steep ground.`;
         const options = [
-            ["reach", "Reach them now"],
+            ["reach", `Reach ${CatPronouns.get(victim).object} now`],
             ["scout", "Find a safer way down"]
         ];
         if (runner) options.push(["help", `Send ${runner.name} for help`]);
@@ -805,7 +930,7 @@ window.StoryEvents = (() => {
             runner && !slipping && CatConditions.skill(runner, "stamina") >= 5 ? "help" : "scout";
         return {
             ...event,
-            description: `${event.description} ${footing} ${skillClue}${rain ? " Rain is washing soil away from the slope. Another collapse could take both cats." : ""}`,
+            description: `${event.description} ${skillClue} ${footing}${rain ? " Rain is washing soil away from the slope. Another collapse could take both cats." : ""}`,
             npcChoice,
             choices: options.map(([id, text]) => ({
                 id, text, effects: [{ type: "broken_ground_rescue", method: id, rain, slipping, runnerId: runner?.id }]
@@ -829,7 +954,6 @@ window.StoryEvents = (() => {
                 `${rescuer.name} searched for a way down to ${victim.name} without risking the crumbling edge.`];
         if (runner) {
             runner.energy = Math.max(0, runner.energy - 12);
-            parts.push("The patrol gave up the hunt to focus on the rescue.");
         }
 
         if (rain && chance(reach ? .01 : .005)) {
@@ -840,10 +964,10 @@ window.StoryEvents = (() => {
         if (reach && chance(clamp(.45 + rainRisk - climb * .035, .05, .65))) {
             rescuer.health = Math.max(1, rescuer.health - rand(5, 12));
             CatConditions.add(rescuer, "scrape", getCurrentDay(), logEvent);
-            parts.push(`${rescuer.name} earned a scrape across their pawpad when the earth shifted underneath them.`);
+            parts.push(`${rescuer.name} earned a scrape across ${CatPronouns.get(rescuer).possessive} pawpad when the earth shifted underneath ${CatPronouns.get(rescuer).object}.`);
         }
         if (chance(clamp(deathRisk, .01, .15))) {
-            const loss = `${victim.name} lost their grip and fell. ${rescuer.name} scrambled down to the bottom of the ridge as fast as their paws would carry them, but they found ${victim.name} laying motionless, their body broken by the fall.`;
+            const loss = `${victim.name} lost ${CatPronouns.get(victim).possessive} grip and fell. ${rescuer.name} scrambled down to the bottom of the ridge and found ${victim.name} lying motionless, ${CatPronouns.get(victim).possessive} body broken by the fall.`;
             resolveRescueDeaths([victim], () => loss, rescuer);
             rememberEvent(rescuer, "broken_ground_loss", { description: loss, participants: [victim.id], importance: 5 });
 
@@ -866,7 +990,7 @@ window.StoryEvents = (() => {
         const wereEnemies = victimHeldGrudge || Relationships.enmityWith(rescuer, victim);
         if (Relationships.rivalriesWith(victim, rescuer).length && chance(.12)) {
             Relationships.clearRivalries(victim, rescuer);
-            parts.push(`After the rescue, ${victim.name} let go of their rivalry with ${rescuer.name}.`);
+            parts.push(`After the rescue, ${victim.name} let go of ${CatPronouns.get(victim).possessive} rivalry with ${rescuer.name}.`);
         }
         if (victimHeldGrudge && chance(.05)) {
             Relationships.clearEnmity(victim, rescuer);
@@ -903,7 +1027,7 @@ window.StoryEvents = (() => {
                     id: "broken_ground_thanks", title: "After the Fall", decisionMaker: "victim", npcChoice: "thank",
                     description: `${victim.name} finds ${rescuer.name} alone near the camp entrance.`,
                     choices: [
-                        { id: "thank", text: "Tell them what the rescue meant", description: `${victim.name} told ${rescuer.name}, “${line}”` },
+                        { id: "thank", text: `Tell ${CatPronouns.get(rescuer).object} what the rescue meant`, description: `${victim.name} told ${rescuer.name}, “${line}”` },
                         { id: "quiet", text: "Leave it unspoken for now", description: `${victim.name} sat beside ${rescuer.name} for a while. Neither brought up the fall.` }
                     ].map(choice => ({ ...choice, effects: [{ type: "broken_ground_thanks", description: choice.description }] }))
                 }
@@ -935,7 +1059,7 @@ window.StoryEvents = (() => {
         showStoryEvent({
             title: "The First Patrol Back",
             description: limp ? `${cat.name}'s leg has healed with a limp. Windcut Ridge is steep, and Pinewood Trail offers gentler ground.` :
-                `${cat.name}'s leg has healed. They can face Windcut Ridge again or ease back in on Pinewood Trail.`,
+                `${cat.name}'s leg has healed. ${cat.name} can face Windcut Ridge again or ease back in on Pinewood Trail.`,
             decisionMaker: "cat",
             choices: [
                 { id: "ridge", text: "Try Windcut Ridge again" },
@@ -1578,9 +1702,7 @@ window.StoryEvents = (() => {
             }
         }
 
-        return text.replace(/\{(\w+)\}/g, (match, name) => {
-            return getParticipant(participants, name)?.name || match;
-        });
+        return CatPronouns.format(text, role => getParticipant(participants, role));
     }
 
     const CLANMATE_CONVERSATIONS = {
@@ -1627,7 +1749,7 @@ window.StoryEvents = (() => {
         neutral: {
             greetings: ["Hello, {player}. How has your day been?", "Are you between duties too, {player}?"],
             stay: "{player} and {clanmate} talk about how their day has been.",
-            leave: '"Maybe another time." {clanmate} returns to their own affairs.'
+            leave: '"Maybe another time." {clanmate} returns to {clanmate:possessive} own affairs.'
         }
     };
     const CLANMATE_PERSONALITY_LINES = {
@@ -1639,7 +1761,7 @@ window.StoryEvents = (() => {
         wary: ["Let's talk somewhere more private.", "I'd rather talk here, where we can see who's coming."],
         playful: ["Settle something for me. How many mice could you carry at once?", "I promise to keep my terrible mouse impression to myself."],
         proud: ["You should have seen the hunting trail I picked up this morning.", "I know my work speaks for itself. So what did you want to talk about?"],
-        observant: ["There were two thrushes by the brambles this morning. They went quiet before the patrol got back.", "The camp's nearly empty at this hour. We won't be interrupted."],
+        observant: ["I saw two sparrows on the bramble wall this morning. They went completely quiet right before the patrol got back. Interesting, isn't it?", "The camp's nearly empty at this hour. We won't be interrupted."],
         stubborn: ["I still say the west trail is quicker. You got time to hear my case?", "You have your views and I have mine. I can live with that for a while."],
         loyal: ["Tell me how your patrol went. Some other cats were talking about it, but I wanted to hear it from you.", "I'll hear out whatever you have to say."],
         ambitious: ["I've been working on my tracking lately. What are you practicing these days?", "I have to get back to my duties soon but I guess I have a few moments to spare."]
@@ -1657,12 +1779,151 @@ window.StoryEvents = (() => {
         return bond >= 25 ? "familiar" : "neutral";
     }
 
-    function showClanmateConversation(player, clanmate, onChoice) {
+    function rememberRivalPatrol(first, second) {
+        const rivals = Relationships.rivalriesWith(first, second).length ||
+            Relationships.rivalriesWith(second, first).length;
+        if (!rivals || first.memories?.some(memory => memory.event === "rival_patrol" &&
+            memory.day === getCurrentDay() && memory.participants?.includes(second.id))) return;
+        game.recordCatEvent("rival_patrol", [first, second], {
+            description: `${first.name} and ${second.name} put their rivalry aside long enough to complete a patrol together.`
+        });
+    }
+
+    function clanmateFollowUps(player, clanmate) {
+        const state = game.getState();
+        const recent = (player.memories ?? []).filter(memory => memory.participants?.includes(clanmate.id));
+        const patrol = recent.findLast(memory =>
+            ["rival_patrol", "broken_ground_rescue"].includes(memory.event) && state.day - memory.day <= 5);
+        const lastThanks = recent.findLast(memory => memory.event === "patrol_gratitude");
+        const loss = (clanmate.memories ?? []).findLast(memory => memory.event === "clan_loss" &&
+            !memory.privateOwnerId && memory.participants?.length);
+        const lossId = loss?.participants[0];
+        const close = game.relationship(player, clanmate) >= 25 || game.relationship(clanmate, player) >= 25 ||
+            game.areCloseRelatives(player, clanmate);
+        const grief = close && clanmate.griefUntilDay > state.day && loss &&
+            !recent.some(memory => memory.event === "grief_check_in" && memory.departedId === lossId);
+        const question = ClanQuirks.privateQuestion(player, clanmate);
+        return [
+            ...(patrol && (!lastThanks || (patrol.day > lastThanks.day && state.day - lastThanks.day >= 5))
+                ? [{ id: "patrol", text: "Talk about the patrol", next: "patrol" }] : []),
+            ...(grief ? [{ id: "grief", text: "Check in after the vigil", next: "grief", lossId }] : []),
+            ...(question ? [{ ...question, next: "quirk" }] : [])
+        ];
+    }
+
+    function resolveClanmateFollowUp(player, clanmate, followUp) {
+        const state = game.getState();
+        const { kind, action, lossId } = followUp;
+        const trust = Relationships.trustToward(clanmate, player);
+        const bond = game.relationship(clanmate, player);
+        const guarded = hasPersonality(clanmate, "wary", "proud", "stubborn");
+        let description;
+        let welcomed;
+        if (kind === "patrol") {
+            const publicCredit = action === "credit";
+            welcomed = !Relationships.enmityWith(clanmate, player) && (bond >= -20 || trust >= 55);
+            if (publicCredit) clanmate.respect = game.clamp((clanmate.respect ?? 50) + 2, 0, 100);
+            if (welcomed) {
+                Relationships.adjustTrust(clanmate, player, publicCredit ? 1 : 3);
+                Relationships.adjustJealousyAdmiration(clanmate, player, 4);
+            }
+            const opening = publicCredit
+                ? `${player.name} gave ${clanmate.name} credit in front of the Clan for ${CatPronouns.get(clanmate).possessive} work on patrol.`
+                : `${player.name} thanked ${clanmate.name} for helping on patrol.`;
+            description = `${opening} ${clanmate.name} ${welcomed ? "admitted they had worked well together." : "gave a curt nod and walked away."}`;
+            if (publicCredit) {
+                game.recordCatEvent("patrol_gratitude", [player, clanmate], {
+                    description, importance: 3, logToChronicle: true
+                });
+            } else {
+                for (const [speaker, listener] of [[player, clanmate], [clanmate, player]]) {
+                    game.rememberEvent(speaker, "patrol_gratitude", {
+                        description, importance: 3, participants: [listener.id], privateOwnerId: speaker.id
+                    });
+                }
+            }
+        } else if (kind === "grief") {
+            const opening = {
+                prey: `${player.name} brought ${clanmate.name} a piece of prey.`,
+                sit: `${player.name} sat beside ${clanmate.name} after the vigil.`,
+                remember: `${player.name} asked ${clanmate.name} what ${CatPronouns.get(clanmate).subject} missed most about the cat ${CatPronouns.get(clanmate).subject} lost.`
+            }[action];
+            if (action === "prey" && state.prey < 1) return "The prey pile is empty.";
+            welcomed = bond + (trust - 50) / 2 >= (action === "remember" && guarded ? 35 : 10);
+            if (welcomed) {
+                if (action === "prey") {
+                    state.prey--;
+                    clanmate.hunger = game.clamp(clanmate.hunger - 20, 0, 100);
+                }
+                Relationships.adjustTrust(clanmate, player, action === "remember" ? 4 : 2);
+            }
+            const response = !welcomed ? "asked for a little time alone." : {
+                prey: "pulled it closer and asked if they could share the meal.",
+                sit: "shifted over to make room and stayed until the clearing emptied.",
+                remember: "remembered how the two of them used to stay awake talking after everyone else had fallen asleep."
+            }[action];
+            description = `${opening} ${clanmate.name} ${response}`;
+            game.recordCatEvent("grief_check_in", [player, clanmate], { description, importance: 3, departedId: lossId });
+        } else {
+            if (ClanQuirks.privateQuestion(player, clanmate)?.id !== action) return "There's nothing to ask about today.";
+            description = ClanQuirks.resolve({ action }, { observer: player, owner: clanmate });
+            welcomed = player.quirkKnowledge?.[clanmate.id]?.motiveKnown;
+        }
+
+        if (welcomed) {
+            (state.clanmateCallbacks ??= []).push({
+                kind, playerId: player.id, clanmateId: clanmate.id, dueDay: state.day + game.rand(2, 4)
+            });
+        }
+        return description;
+    }
+
+    function advanceClanmateCallbacks() {
+        const state = game.getState();
+        if (!state.clanmateCallbacks?.length) return [];
+        const notices = [];
+        state.clanmateCallbacks = state.clanmateCallbacks.filter(callback => {
+            const player = game.getCat(callback.playerId);
+            const clanmate = game.getCat(callback.clanmateId);
+            if (!player || !clanmate || state.day > callback.dueDay + 5) return false;
+            if (state.day < callback.dueDay || player.quarantined || clanmate.quarantined) return true;
+
+            const { kind } = callback;
+            if (kind === "patrol" && Relationships.enmityWith(clanmate, player)) return false;
+            const lines = {
+                patrol: `${clanmate.name} caught ${player.name} hanging near the camp entrance and asked if they could go on another patrol together.`,
+                grief: `${clanmate.name} remembered how ${player.name} had checked on ${CatPronouns.get(clanmate).object} after the vigil and came over to ask how ${player.name}'s day was going.`,
+                quirk: `${clanmate.name} quietly thanked ${player.name} for hearing ${CatPronouns.get(clanmate).object} out. "Honestly, I wasn't sure what you'd think of me if I told you so I'm glad you asked."`
+            };
+            const description = lines[kind];
+            if (!description) return false;
+            Relationships.adjustTrust(player, clanmate, 2);
+            game.recordConversationContact([player, clanmate]);
+            if (kind === "quirk") {
+                game.rememberEvent(player, "clanmate_follow_up", {
+                    description, importance: 3, participants: [clanmate.id], privateOwnerId: player.id
+                });
+            } else {
+                game.recordCatEvent("clanmate_follow_up", [player, clanmate], {
+                    description, importance: 3, logToChronicle: true
+                });
+            }
+            if (state.playerCatId === player.id) notices.push(description);
+            return false;
+        });
+        return notices;
+    }
+
+    function showClanmateConversation(player, clanmate, onChoice, targeted = false) {
         const tone = clanmateConversationTone(clanmate, player);
         const { greetings, stay, leave } = CLANMATE_CONVERSATIONS[tone];
         const greeting = greetings[Math.floor(Math.random() * greetings.length)];
         const cautious = ["enemies", "strained", "rivals"].includes(tone);
         const followUp = CLANMATE_PERSONALITY_LINES[clanmate.personality]?.[Number(cautious)];
+        const followUps = targeted ? clanmateFollowUps(player, clanmate) : [];
+        const patrol = followUps.find(choice => choice.id === "patrol");
+        const grief = followUps.find(choice => choice.id === "grief");
+        const question = followUps.find(choice => choice.next === "quirk");
         showStoryEvent({
             title: "Time with a Clanmate",
             dialogue: {
@@ -1671,6 +1932,7 @@ window.StoryEvents = (() => {
                     decisionMaker: "player",
                     text: '"' + [greeting, followUp].filter(Boolean).join(" ") + '"',
                     choices: [
+                        ...followUps,
                         { text: "Stay and chat", next: "stay" },
                         ...(playerConfession(player, clanmate)
                             ? [{ text: "Talk about your feelings", next: "confess" }] : []),
@@ -1679,7 +1941,35 @@ window.StoryEvents = (() => {
                 },
                 stay: { speaker: "clanmate", text: stay, spendTime: true },
                 confess: { speaker: "player", text: "{player} takes a breath and turns to {clanmate}.", talkAboutFeelings: true },
-                leave: { speaker: "clanmate", text: leave }
+                leave: { speaker: "clanmate", text: leave },
+                ...(patrol && { patrol: {
+                    speaker: "clanmate", decisionMaker: "player",
+                    text: "{clanmate} pauses when you bring up the patrol.",
+                    choices: [
+                        { text: "Thank {clanmate:object} privately", followUp: { kind: "patrol", action: "thank" } },
+                        { text: "Give {clanmate:object} credit in front of the Clan", followUp: { kind: "patrol", action: "credit" } },
+                        { text: "Leave it for now", next: "leave" }
+                    ]
+                } }),
+                ...(grief && { grief: {
+                    speaker: "clanmate", decisionMaker: "player",
+                    text: "{clanmate} sits at a distance from the rest of the Clan, staring off into space.",
+                    choices: [
+                        ...(game.getState().prey > 0 ? [{ text: "Bring {clanmate:object} prey", action: "prey" }] : []),
+                        { text: "Sit beside {clanmate:object}", action: "sit" },
+                        { text: "Ask about a favorite memory", action: "remember" }
+                    ].map(({ text, action }) => ({
+                        text, followUp: { kind: "grief", action, lossId: grief.lossId }
+                    })).concat({ text: "Give {clanmate:object} some space", next: "leave" })
+                } }),
+                ...(question && { quirk: {
+                    speaker: "clanmate", decisionMaker: "player",
+                    text: "{clanmate} glances around. The two of you have a moment alone.",
+                    choices: [
+                        { text: question.text, followUp: { kind: "quirk", action: question.id } },
+                        { text: "Leave it for now", next: "leave" }
+                    ]
+                } })
             }
         }, { player, clanmate }, onChoice);
     }
@@ -1711,7 +2001,7 @@ window.StoryEvents = (() => {
         return {
             choice: {
                 ...choice,
-                outcome: "{jealous_cat} keeps their thoughts to themselves for now.",
+                outcome: "{jealous_cat} keeps {jealous_cat:possessive} thoughts to {jealous_cat:reflexive} for now.",
                 effects: []
             },
             participants: { jealous_cat }
@@ -1746,7 +2036,8 @@ window.StoryEvents = (() => {
             recordEventParticipants(event, choiceParticipants);
             onChoice({
                 ...choice,
-                outcome: choice.outcome || (displayedText ?? getDialogueText(choice, choiceParticipants))
+                outcome: choice.outcome ? getDialogueText(choice.outcome, choiceParticipants) :
+                    displayedText ?? getDialogueText(choice, choiceParticipants)
             }, choiceParticipants);
         }
 
@@ -1786,7 +2077,7 @@ window.StoryEvents = (() => {
         function addChoice(actions, label, onClick) {
             const button = document.createElement("button");
             button.type = "button";
-            button.textContent = label;
+            button.textContent = getDialogueText(label, participants);
             button.addEventListener("click", onClick);
             actions.appendChild(button);
         }
@@ -1859,7 +2150,7 @@ window.StoryEvents = (() => {
         if (event.dialogue) {
             showNode("start");
         } else {
-            const actions = showPanel(event.description);
+            const actions = showPanel(getDialogueText(event.description ?? "", participants));
             if (playerMakesDecision(event.decisionMaker)) {
                 event.choices.forEach(choice => {
                     addChoice(actions, choice.text, () => completeEvent(choice));
@@ -1953,6 +2244,7 @@ window.StoryEvents = (() => {
     // variables in the global namespace
     return {
         initialize,
+        offerRescuerAdoption,
         buildPatrolConflict,
         buildBrokenGround,
         resolveBrokenGround,
@@ -1972,12 +2264,17 @@ window.StoryEvents = (() => {
         involvesPlayer,
         showStoryEvent,
         showClanmateConversation,
+        rememberRivalPatrol,
+        resolveClanmateFollowUp,
+        advanceClanmateCallbacks,
         findMutualConfession,
         playerConfession,
         findClanFight,
         findClanArgument,
         findClanReconciliation,
         findMateConflict,
+        findApprenticeStory,
+        resolveApprenticeBond,
         runNpcDialogue,
 
         // Cooldown and history helpers
@@ -1988,7 +2285,8 @@ window.StoryEvents = (() => {
         canPairExperienceEvent,
         areParticipantsEligible,
         recordEventParticipants,
-        recordPairEvent
+        recordPairEvent,
+        lastPairEventDay
     };
 
 })();
