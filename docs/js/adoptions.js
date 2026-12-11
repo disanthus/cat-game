@@ -10,7 +10,7 @@ window.ClanAdoptions = (() => {
     }
 
     function canParent(cat) {
-        return Boolean(cat?.alive && cat.age >= 12 && !["Kit", "Apprentice"].includes(cat.rank) &&
+        return Boolean(cat?.alive && cat.age >= 12 && !["Kit", "Apprentice", "Prisoner"].includes(cat.rank) &&
             !cat.quarantined);
     }
 

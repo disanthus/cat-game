@@ -4,42 +4,44 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WinterClan — A Cat Clan Life Simulator</title>
-  <link rel="stylesheet" href="styles.css?v=chronicle-tags">
+  <link rel="stylesheet" href="styles.css?v=camp-tab-alert">
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div>
-        <p class="eyebrow">A SMALL, LIVING WORLD</p>
         <h1>WinterClan <span class="paw">🌾</span></h1>
         <p class="subtitle">warrior clan simulator</p>
       </div>
       <div class="top-status">
+        <button id="foodForecast" class="text-button" type="button">See meal forecast</button>
         <span id="seasonLabel" class="pill">Newleaf · Day 1</span>
         <span id="foodLabel" class="pill">Prey: 12</span>
-        <button id="foodForecast" class="text-button" type="button">See meal forecast</button>
         <button id="advanceDayBtn" class="button primary">Advance day ↗</button>
       </div>
     </header>
 
-    <div class="notice" id="notice" role="status">
-      Welcome to WinterClan. Choose a cat, explore the camp, and shape the clan's future.
-    </div>
+    <div class="notice" id="notice" role="status">Welcome to WinterClan. Choose a cat, explore the camp, and shape the clan's future.</div>
 
     <nav class="tabs" aria-label="Game sections">
-      <button class="tab active" data-view="camp">Camp</button>
+      <button class="tab active" data-view="camp" aria-current="page">
+        Camp <span id="campAlert" class="tab-alert" aria-hidden="true" hidden></span>
+      </button>
       <button class="tab" data-view="clan">Clan</button>
-      <button class="tab" data-view="breeding">Family &amp; genetics</button>
+      <button class="tab" data-view="medicine" aria-controls="view-medicine">
+        Medicine Den <span id="medicineAlert" class="tab-alert" aria-hidden="true" hidden></span>
+      </button>
       <button class="tab" data-view="territory">Territory</button>
       <button class="tab" data-view="chronicle">Chronicle</button>
       <button class="tab" data-view="starclan">StarClan</button>
+      <button class="tab" data-view="breeding">Family &amp; genetics</button>
     </nav>
 
     <main>
       <section class="view active" id="view-camp">
         <div class="hero-card">
           <div class="hero-copy">
-            <p class="eyebrow">YOUR CLAN, YOUR STORY</p>
+            <p class="eyebrow">CREATE YOUR STORY</p>
             <h2 id="campGreeting">The forest is waking.</h2>
             <p id="campSummary">Your cats are beginning another day beneath the cedar boughs.</p>
             <div class="hero-actions">
@@ -60,9 +62,12 @@
 
         <div class="stats-grid" id="statsGrid"></div>
 
+        <section class="panel leadership-panel" id="leaderDuties" aria-labelledby="leadershipTitle" hidden></section>
+
         <section class="panel" id="deputyAppointment" hidden>
           <h3>Choose a deputy</h3>
           <div id="deputyControls">
+            <p id="deputyAdvice" class="muted" hidden></p>
             <div class="action-row">
               <label for="deputyCandidate">Warrior</label>
               <select id="deputyCandidate"></select>
@@ -97,10 +102,7 @@
 
           <section class="panel">
             <div class="panel-heading">
-              <div>
-                <p class="eyebrow">SELECTED CAT</p>
-              </div>
-              <span class="tiny-icon">♡</span>
+              <p class="eyebrow">SELECTED CAT</p>
             </div>
             <div id="selectedCatCard"></div>
           </section>
@@ -108,36 +110,33 @@
       </section>
 
       <section class="view" id="view-clan">
-        <div class="section-intro">
+        <div class="section-intro" id="clanRosterIntro">
           <p class="eyebrow">THE CATS WHO MAKE THE CLAN</p>
           <h2>Clan roster</h2>
-          <p>You control one cat. Everyone else makes their own choices, builds relationships, remembers important moments, and may start families without your direction.</p>
+          <p>you control one cat. every other cat makes their own choices, builds relationships, remembers important moments, and may start families without your direction.</p>
         </div>
 
-        <div class="roster-layout">
-          <div class="panel roster-panel">
-            <div class="panel-heading">
-              <h3>Your cats <span id="catCount" class="count"></span></h3>
-              <select id="rankFilter" aria-label="Filter cats">
-                <option value="all">All ranks</option>
-                <option>Leader</option>
-                <option>Deputy</option>
-                <option>Medicine Cat</option>
-                <option>Warrior</option>
-                <option value="Queen">Queens (pregnant or nursing)</option>
-                <option>Apprentice</option>
-                <option>Medicine Cat Apprentice</option>
-                <option>Kit</option>
-                <option>Elder</option>
-              </select>
-            </div>
-            <div id="catRoster" class="cat-roster"></div>
+        <div class="panel roster-panel" id="clanRosterPanel">
+          <div class="panel-heading">
+            <h3>Your cats <span id="catCount" class="count"></span></h3>
+            <select id="rankFilter" aria-label="Filter cats">
+              <option value="all">All Ranks</option>
+              <option>Leader</option>
+              <option>Deputy</option>
+              <option>Medicine Cat</option>
+              <option>Medicine Cat Apprentice</option>
+              <option>Warrior</option>
+              <option>Apprentice</option>
+              <option>Queen</option>
+              <option>Kit</option>
+              <option>Elder</option>
+              <option>Prisoner</option>
+            </select>
           </div>
-
-          <div class="panel detail-panel" id="catDetails">
-            <p class="muted">Select a cat to see their profile.</p>
-          </div>
+          <div id="catRoster" class="cat-roster"></div>
         </div>
+
+        <div class="panel detail-panel" id="catDetails" hidden></div>
       </section>
 
       <section class="view" id="view-breeding">
@@ -160,6 +159,7 @@
             <div id="breedingPreview" class="genetics-preview"></div>
             <button id="breedBtn" class="button primary full">Choose to start a family</button>
             <p class="fine-print">Choose two unrelated adults of different sexes. Pregnancy lasts two moons (60 days). Poor health and Leaf-bare raise the risk of stillbirth.</p>
+            <div id="familyPlanning" class="profile-section"></div>
             <div id="adoptionPanel" class="profile-section"></div>
           </section>
 
@@ -193,12 +193,12 @@
             <p class="briefing-stock"><strong id="readinessStock"></strong> <span>prey portions available</span></p>
             <p id="readinessMeals" class="briefing-detail"></p>
             <p id="readinessTreatment" class="briefing-detail" hidden></p>
+            <button id="openMedicineDen" class="button small" type="button" data-jump="medicine" hidden>Open Medicine Cat's Den</button>
             <p id="readinessUrgent" class="briefing-urgent" hidden></p>
             <button id="campRestBtn" class="button primary" type="button">Keep patrols in camp tomorrow</button>
           </section>
         </div>
         <div class="territory-grid" id="territoryGrid"></div>
-        <section class="panel patrol-panel" id="medicineDen" hidden></section>
 
         <section class="panel patrol-panel">
           <div class="panel-heading">
@@ -214,7 +214,25 @@
             <button class="button primary" id="socialBtn">Spend time with a clanmate</button>
             <button class="button primary" id="restBtn">Rest and recover</button>
           </div>
+          <dialog class="clanmate-picker" id="clanmatePicker" aria-labelledby="clanmatePickerTitle">
+            <form id="clanmatePickerForm">
+              <h3 id="clanmatePickerTitle">Spend time with a clanmate</h3>
+              <label for="clanmateChoice">Clanmate</label>
+              <select id="clanmateChoice" required autofocus></select>
+              <div class="action-row">
+                <button class="button primary" type="submit">Start conversation</button>
+                <button class="button" id="clanmatePickerCancel" type="button">Cancel</button>
+              </div>
+            </form>
+          </dialog>
         </section>
+      </section>
+
+      <section class="view" id="view-medicine" aria-labelledby="medicineHeading">
+        <div class="section-intro">
+          <h2 id="medicineHeading">Medicine Cat's Den</h2>
+        </div>
+        <div id="medicineDen" class="medicine-den"></div>
       </section>
 
       <section class="view" id="view-chronicle">
@@ -281,18 +299,30 @@
           </div>
 
           <div class="creator-field">
-            <label for="catPersonality">Personality</label>
-            <select id="catPersonality" name="personality">
-              <option value="curious">Curious</option>
-              <option value="bold">Bold</option>
-              <option value="gentle">Gentle</option>
-              <option value="patient">Patient</option>
-              <option value="wary">Wary</option>
-              <option value="playful">Playful</option>
-              <option value="proud">Proud</option>
-              <option value="observant">Observant</option>
-              <option value="stubborn">Stubborn</option>
-              <option value="loyal">Loyal</option>
+            <label for="catPersonality">Primary personality</label>
+            <select id="catPersonality" name="personality" required></select>
+          </div>
+
+          <div class="creator-field">
+            <label for="catSecondaryPersonality">Secondary personality</label>
+            <select id="catSecondaryPersonality" name="secondaryPersonality" required></select>
+          </div>
+
+          <div class="creator-field">
+            <label for="catVision">Vision</label>
+            <select id="catVision" name="vision">
+              <option value="typical">Typical vision</option>
+              <option value="partial">Low vision</option>
+              <option value="absent">Blind</option>
+            </select>
+          </div>
+
+          <div class="creator-field">
+            <label for="catHearing">Hearing</label>
+            <select id="catHearing" name="hearing">
+              <option value="typical">Typical hearing</option>
+              <option value="partial">Hard of hearing</option>
+              <option value="absent">Deaf</option>
             </select>
           </div>
 
@@ -372,23 +402,29 @@
     </footer>
   </div>
   <script src="js/cat-pronouns.js"></script>
-  <script src="js/adoptions.js"></script>
-  <script src="js/conditions.js?v=medicine-cat-exam"></script>
-  <script src="js/herbs.js?v=deathberry-event"></script>
-  <script src="js/weather.js?v=leaf-bare-greencough"></script>
-  <script src="js/patrols.js?v=clan-social"></script>
-  <script src="js/quirks.js?v=cat-pronouns"></script>
-  <script src="js/story-events.js?v=kit-adoptions"></script>
+  <script src="js/narrative-text.js"></script>
+  <script src="js/adoptions.js?v=camp-confinement"></script>
+  <script src="js/family-planning.js"></script>
+  <script src="js/conditions.js?v=chronicle-care"></script>
+  <script src="js/herbs.js?v=herb-hints"></script>
+  <script src="js/sensory-access.js?v=wound-infection"></script>
+  <script src="js/weather.js?v=trail-visibility"></script>
+  <script src="js/patrols.js?v=recovery-duty"></script>
+  <script src="js/quirks.js?v=patrol-conflict"></script>
+  <script src="js/story-events.js?v=probation-behavior"></script>
+  <script src="js/border-recruitment.js?v=player-recruitment"></script>
   <script src="js/growing-up.js?v=growing-up-conflicts"></script>
-  <script src="js/gossip.js?v=clan-social"></script>
-  <script src="js/deathberry-incidents.js?v=cat-pronouns"></script>
-  <script src="js/clan-social.js?v=adult-rivalries"></script>
-  <script src="js/apprentice-exams.js?v=minimum-age-12"></script>
+  <script src="js/gossip.js?v=patrol-conflict"></script>
+  <script src="js/clan-incidents.js?v=probation-behavior"></script>
+  <script src="js/clan-social.js?v=fight-grudges"></script>
+  <script src="js/apprentice-exams.js?v=clan-discipline"></script>
   <script src="js/medicine-exams.js"></script>
-  <script src="js/npc-ai.js?v=medicine-cat-exam"></script>
-  <script src="js/relationships.js?v=adult-rivalries"></script>
+  <script src="js/npc-ai.js?v=clan-discipline"></script>
+  <script src="js/relationships.js?v=friendship-reassessment"></script>
   <script src="js/social-reactions.js?v=cat-conflicts"></script>
-  <script src="js/cat-renderer.js?v=adult-longhair-markings"></script>
-  <script src="js/game.js?v=leaf-bare-greencough"></script>
+  <script src="js/cat-renderer.js?v=profile-art"></script>
+  <script src="js/leadership.js?v=disaster-decisions"></script>
+  <script src="js/discipline.js?v=probation-behavior"></script>
+  <script src="js/game.js?v=probation-behavior"></script>
 </body>
 </html>

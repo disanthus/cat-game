@@ -17,12 +17,14 @@ window.Relationships = (() => {
     }
 
     function trustToward(cat, other) {
+        if (other.rank === "Prisoner") return 0;
         const ties = cat.relationships;
         return ties?.trustByCat?.[other.id] ?? ties?.mateConcerns?.[other.id]?.trust ??
             (ties?.mates?.includes(other.id) ? cat.trust ?? 50 : 50);
     }
 
     function adjustTrust(cat, other, amount) {
+        if (other.rank === "Prisoner") return 0;
         const trust = clamp(trustToward(cat, other) + amount, 0, 100);
         const ties = cat.relationships ??= {};
         (ties.trustByCat ??= {})[other.id] = trust;
@@ -110,6 +112,17 @@ window.Relationships = (() => {
         return Object.values(conflictWith(cat, other)?.rivalries ?? {});
     }
 
+    function rivalryTone(a, b) {
+        const bond = Math.min(relationship(a, b), relationship(b, a));
+        const trust = Math.min(trustToward(a, b), trustToward(b, a));
+        const resentment = [[a, b], [b, a]].map(([cat, other]) =>
+            (grudgeWith(cat, other)?.grievances ?? []).reduce((sum, grievance) =>
+                sum + (grievance.privateOwnerId ? 0 : grievance.strength), 0));
+        if (bond <= -20 || trust < 40 || resentment.some(value => value >= 2)) return "bitter";
+        if (bond >= 85 && trust >= 45 && resentment.every(value => value === 0)) return "friendly";
+        return "competitive";
+    }
+
     function grudgeWith(cat, other) {
         return conflictWith(cat, other)?.enmity;
     }
@@ -117,6 +130,10 @@ window.Relationships = (() => {
     function enmityWith(cat, other) {
         const grudge = grudgeWith(cat, other);
         return grudge?.distrust >= 2 ? grudge : undefined;
+    }
+
+    function hasHostileBond(cat, other) {
+        return relationship(cat, other) <= -85;
     }
 
     function rivalryDrive(cat) {
@@ -166,9 +183,38 @@ window.Relationships = (() => {
         return (cat.relationships.conflicts ??= {})[other.id] ??= { rivalries: {} };
     }
 
+    function recordFightStarted(instigator, opponent) {
+        const conflict = ensureConflict(instigator, opponent);
+        conflict.fightsStarted = (conflict.fightsStarted ?? 0) + 1;
+    }
+
+    function fightsStartedAgainst(cat, other) {
+        return conflictWith(cat, other)?.fightsStarted ?? 0;
+    }
+
+    function recordFightGrudges(instigator, opponent, day) {
+        const incidentId = `clan_fight:${day}:${instigator.id}:${opponent.id}`;
+        for (const [cat, other] of [[instigator, opponent], [opponent, instigator]]) {
+            const strength = hasHostileBond(cat, other) ? 2 : 1;
+            recordGrievance(cat, other, "clan_fight", incidentId, day, { strength });
+        }
+    }
+
+    function restoreFightGrudges(cats, day) {
+        for (const [index, first] of cats.entries()) {
+            for (const second of cats.slice(index + 1)) {
+                if (fightsStartedAgainst(first, second) + fightsStartedAgainst(second, first) < 2) continue;
+                for (const [cat, other] of [[first, second], [second, first]]) {
+                    if (!hasHostileBond(cat, other)) continue;
+                    recordGrievance(cat, other, "clan_fight", `legacy_fights:${other.id}`, day, { strength: 2 });
+                }
+            }
+        }
+    }
+
     function removeEmptyConflict(cat, other) {
         const entry = conflictWith(cat, other);
-        if (entry && !entry.enmity && !Object.keys(entry.rivalries).length) {
+        if (entry && !entry.enmity && !entry.fightsStarted && !Object.keys(entry.rivalries).length) {
             delete cat.relationships.conflicts[other.id];
         }
     }
@@ -177,6 +223,15 @@ window.Relationships = (() => {
         const entry = conflictWith(cat, other);
         if (!entry) return;
         entry.rivalries = {};
+        removeEmptyConflict(cat, other);
+    }
+
+    function setCompetitionAside(cat, other) {
+        const rivalries = conflictWith(cat, other)?.rivalries;
+        if (!rivalries) return;
+        for (const [key, rivalry] of Object.entries(rivalries)) {
+            if (rivalry.kind !== "shared_crush") delete rivalries[key];
+        }
         removeEmptyConflict(cat, other);
     }
 
@@ -233,11 +288,12 @@ window.Relationships = (() => {
         return true;
     }
 
-    function easeDistrust(cat, other) {
+    function easeDistrust(cat, other, amount = 1) {
         const enmity = grudgeWith(cat, other);
-        if (!enmity || --enmity.distrust > 0) return false;
-        delete conflictWith(cat, other).enmity;
-        removeEmptyConflict(cat, other);
+        if (!enmity) return false;
+        enmity.distrust = Number((enmity.distrust - amount).toFixed(2));
+        if (enmity.distrust > 0) return false;
+        clearEnmity(cat, other);
         return true;
     }
 
@@ -358,14 +414,21 @@ window.Relationships = (() => {
         areBestFriends,
         updateBestFriendship,
         rivalriesWith,
+        rivalryTone,
         grudgeWith,
         enmityWith,
+        hasHostileBond,
         rivalryDrive,
         patrolCompetitor,
         clearRivalries,
+        setCompetitionAside,
         clearEnmity,
         startRivalry,
         adjustRivalry,
+        recordFightStarted,
+        recordFightGrudges,
+        restoreFightGrudges,
+        fightsStartedAgainst,
         recordGrievance,
         resolveGrievance,
         easeDistrust,

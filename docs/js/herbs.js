@@ -1,10 +1,25 @@
 window.ClanHerbs = (() => {
     const herbs = [
-        { id: "dock", name: "Dock leaves", treats: ["scrape"], routes: ["pinewood", "river", "bramble"] },
-        { id: "catmint", name: "Catmint", treats: ["greencough"], routes: ["ruins", "bramble", "pinewood"] },
-        { id: "comfrey", name: "Comfrey", treats: ["brokenLeg", "burn"], routes: ["ridge", "pinewood", "bramble"] },
-        { id: "wetMoss", name: "Water-soaked moss", treats: ["heatExhaustion"], routes: ["river", "moonpool", "pinewood"] },
-        { id: "honey", name: "Honey", treats: ["burn"], routes: ["pinewood", "ridge", "ruins"] },
+        {
+            id: "dock", name: "Dock leaves", treats: ["scrape"], routes: ["pinewood", "river", "bramble"],
+            purpose: "Helps scrapes heal faster."
+        },
+        {
+            id: "catmint", name: "Catmint", treats: ["greencough"], routes: ["ruins", "bramble", "pinewood"],
+            purpose: "Treats greencough. Serious and severe cases need several doses."
+        },
+        {
+            id: "comfrey", name: "Comfrey", treats: ["brokenLeg", "burn"], routes: ["ridge", "pinewood", "bramble"],
+            purpose: "Helps a splinted leg recover and can be used to dress burns."
+        },
+        {
+            id: "wetMoss", name: "Water-soaked moss", treats: ["heatExhaustion"], routes: ["river", "moonpool", "pinewood"],
+            purpose: "Cools cats suffering from heat exhaustion."
+        },
+        {
+            id: "honey", name: "Honey", treats: ["burn", "infection"], routes: ["pinewood", "ridge", "ruins"],
+            purpose: "Used in dressings for burns and infected wounds."
+        },
         { id: "deathberries", name: "Deathberries", treats: [], routes: [], lethal: true }
     ];
     const medicinal = herbs.filter(herb => !herb.lethal);

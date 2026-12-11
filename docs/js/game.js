@@ -5,7 +5,10 @@
     "use strict";
 
     const SAVE_KEY = "winterclan-save-v1";
+    const SAVE_VERSION = 7;
     const DAYS_PER_MOON = 30;
+    const ELDER_MIN_AGE = 72;
+    const CLAN_ENDING = "The camp has fallen silent. Reset the game to begin a new Clan.";
     const STARCLAN_LIMIT = 50;
     const GRIEF_DAYS = 5;
     let NAMES = {};
@@ -52,6 +55,8 @@
             relationship,
             canBecomeNaturalMates,
             recordCatEvent,
+            canTrainNpcSkill,
+            recordExamPractice,
             logEvent,
             showNotice,
             routineBondGain: window.Relationships.routineBondGain,
@@ -93,6 +98,7 @@
         });
         window.StoryEvents.initialize({
             getState: () => state,
+            daysPerMoon: DAYS_PER_MOON,
             canStartCrush,
             canBecomeMates,
             areCloseRelatives,
@@ -109,12 +115,15 @@
             tryDevelopCrush,
             resolveRescueDeaths,
             runPatrol,
+            mentorConversation,
+            nurseryMentorRequest,
             renderPortrait: renderCatPortrait,
             eventSlot: $("questCard"),
+            showPendingDayEvents,
             setEventActive(active) {
                 if (active) switchView("territory");
 
-                document.querySelectorAll(".top-status, .tabs, #territoryGrid, #campRestBtn, .patrol-panel, .footer-actions")
+                document.querySelectorAll(".top-status, .tabs, #territoryGrid, #campRestBtn, #openMedicineDen, #medicineDen, .patrol-panel, .footer-actions")
                     .forEach(section => { section.inert = active; });
             }
         });
@@ -327,17 +336,39 @@
         if (cats.length === 0) return;
 
         const injuryMessages = [];
+        const sceneInjuries = new Map();
         for (const effect of choice.effects || []) {
 
             if (effect.type === "weather_choice") {
                 return resolveWeatherChoice(effect, participants);
             }
-            if (effect.type === "wildfire_warning") {
-                return resolveWildfireWarning(effect, participants.actor);
-            }
-
             if (effect.type === "clan_fight") {
                 return resolveClanFight(participants.instigator, participants.other, effect);
+            }
+            if (effect.type === "discipline_argument") {
+                recordCampMisconduct(participants[effect.accused], "argument", participants[effect.victim]);
+            }
+            if (effect.type === "discipline_misconduct") {
+                const { actor, witness, other } = participants;
+                if (ClanDiscipline.supervisedKit(actor, state.day)) {
+                    return `An adult kept ${actor.name} close by, and the opportunity passed.`;
+                }
+                if (effect.kind === "roughness") return resolveClanFight(actor, other, {
+                    publicOpening: StoryEvents.formatText(choice.outcome, participants), kitRoughness: true
+                });
+                ClanDiscipline.record(state, actor, { kind: effect.kind, witnesses: [witness], evidence: "witnessed",
+                    victim: effect.outsiderId ? { id: effect.outsiderId } : undefined });
+            }
+            if (effect.type === "discipline_permission") {
+                const { actor } = participants;
+                const leader = currentLeader();
+                if (!canLeadMeeting(leader)) return `${actor.name} decided to wait until the leader could hear the request.`;
+                if (leader !== actor && Relationships.trustToward(leader, actor) < 40) {
+                    return `${leader.name} refused permission. ${actor.name} stayed in camp.`;
+                }
+                const approvals = actor.approvedOutsiderContacts ??= [];
+                if (!approvals.includes(effect.outsiderId)) approvals.push(effect.outsiderId);
+                return `${leader.name} approved an open meeting at the border.`;
             }
             if (effect.type === "broken_ground_rescue") {
                 return StoryEvents.resolveBrokenGround(effect, participants);
@@ -366,7 +397,7 @@
                         catIds: cats.map(cat => cat.id)
                     });
                     const wait = delay === 1 ? "tomorrow" : `in ${delay} days`;
-                    return `The patrol warns the clan and will investigate the tracks ${wait}.`;
+                    return `The patrol sniffs around a bit, then decides it would be best to return to camp and warn the Clan about the mysterious pawprints. They will investigate the area again in ${wait}.`;
                 }
 
                 return resolveStoryFootprints(cats, effect.warned);
@@ -375,10 +406,15 @@
             if (effect.type === "injury") {
                 const cat = cats.find(participant => participant.id === effect.catId);
                 if (cat && chance(effect.chance)) {
-                    CatConditions.add(cat, effect.condition, state.day, (type, message) => {
+                    const added = CatConditions.add(cat, effect.condition, state.day, (type, message) => {
                         logEvent(type, message);
                         injuryMessages.push(message);
                     });
+                    if (added) {
+                        const injuries = sceneInjuries.get(cat.id) ?? [];
+                        injuries.push(cat.conditions.at(-1));
+                        sceneInjuries.set(cat.id, injuries);
+                    }
                 }
             }
 
@@ -387,7 +423,9 @@
                 if (cat) {
                     cat.health = clamp(cat.health + effect.value, 0, 100);
                     if (cat.health === 0) {
-                        recordDeath(cat, `${cat.name} died from ${CatPronouns.get(cat).possessive} injuries.`);
+                        const result = recordDeath(cat, `${cat.name} died from ${CatPronouns.get(cat).possessive} injuries.`,
+                            sceneInjuries.get(cat.id), cats);
+                        injuryMessages.push(result.message);
                     }
                 }
             }
@@ -397,6 +435,17 @@
                     bonus: effect.bonus,
                     expiresDay: state.day + effect.days
                 };
+            }
+
+            if (effect.type === "exile_encounter") {
+                const exile = state.exiledCats.find(entry => entry.cat.id === effect.catId);
+                if (exile && exile.lastEncounterDay !== state.day) {
+                    exile.lastEncounterDay = state.day;
+                    exile.lastEncounterRole = effect.role;
+                    recordCatEvent("exile_encounter", [...cats, exile.cat], {
+                        importance: 3, description: choice.outcome
+                    });
+                }
             }
 
             // Relationship changes
@@ -423,9 +472,41 @@
             }
 
             // Memory recording
+            if (effect.type === "argument_standing") {
+                const { instigator, other } = participants;
+                Relationships.setRelationship(instigator, other, relationship(instigator, other) + effect.bond,
+                    relationship(other, instigator) + effect.bond);
+                if (effect.bond > 0) {
+                    StoryEvents.recordPairEvent("argument_defused", instigator, other);
+                }
+                const trust = effect.bond < -2 ? -5 : effect.bond > 0 ? 1 : 0;
+                if (trust) {
+                    Relationships.adjustTrust(instigator, other, trust);
+                    Relationships.adjustTrust(other, instigator, trust);
+                }
+            }
+            if (effect.type === "friendship_reassessment") {
+                const { friend, other } = participants;
+                const space = effect.outcome === "space";
+                const bond = space ? -5 : 7;
+                Relationships.setRelationship(friend, other, relationship(friend, other) + bond, relationship(other, friend) + bond);
+                Relationships.adjustTrust(friend, other, space ? -2 : 6);
+                Relationships.adjustTrust(other, friend, space ? -4 : 6);
+                if (!space) {
+                    for (const id of effect.argumentIds) {
+                        Relationships.resolveGrievance(friend, other, id);
+                        Relationships.resolveGrievance(other, friend, id);
+                    }
+                }
+                if (effect.outcome === "stepBack") {
+                    Relationships.setCompetitionAside(friend, other);
+                    Relationships.setCompetitionAside(other, friend);
+                }
+            }
             if (effect.type === "argument_grievance") {
                 Relationships.recordGrievance(participants[effect.from], participants[effect.to],
                     "public_insult", effect.incidentId, state.day);
+                recordCampMisconduct(participants[effect.to], "argument", participants[effect.from], effect.incidentId);
             }
             if (effect.type === "argument_truce") {
                 const { peacemaker, clanmate } = participants;
@@ -439,6 +520,7 @@
                     cats,
                     {
                         importance: effect.importance ?? 2,
+                        ...(effect.bestFriendsAtStart ? { bestFriendsAtStart: true } : {}),
                         description: StoryEvents.formatText(
                             effect.description || choice.outcome || choice.text || "", participants
                         )
@@ -579,36 +661,77 @@
     }
 
 
-    function resolveClanFight(instigator, other, { publicOpening, privateReason }) {
+    function campWitnesses(...participants) {
+        return livingCats().filter(cat => !participants.includes(cat) && cat.rank !== "Kit" && cat.age >= 6 && cat.health > 20 &&
+            !cat.quarantined && cat.rank !== "Prisoner");
+    }
+
+    function recordCampMisconduct(cat, kind, victim, source) {
+        const witnesses = campWitnesses(cat, victim).slice(0, 3);
+        return ClanDiscipline.record(state, cat, { kind, victim, witnesses, source,
+            evidence: witnesses.length || victim ? "witnessed" : "reported" });
+    }
+
+    function resolveClanFight(instigator, other, { publicOpening, privateReason, response, kitRoughness = false }) {
         if (!instigator?.alive || !other?.alive || instigator === other) return;
+        if ([instigator, other].some(cat => cat.rank === "Prisoner") || ClanDiscipline.separated(state, instigator, other)) {
+            return `${instigator.name} and ${other.name} were kept apart before the quarrel could turn physical.`;
+        }
         const fighters = [instigator, other];
-        const leader = livingCats().find(cat => cat.rank === "Leader" && !cat.quarantined && !fighters.includes(cat));
-        const leaderStepsIn = chance(.5) && leader;
-        const someoneIsInjured = chance(.30);
-        const fatal = chance(.01);
-        const deceased = fatal ? pick(fighters) : null;
+        const camp = campWitnesses(...fighters);
+        const intervener = camp.find(cat => cat.rank === "Leader") ?? camp[0];
+        const stepsIn = intervener && (response === "help" || (!response && chance(.5)));
+        const fightersAtRisk = response || kitRoughness ? [other] : fighters;
+        const fatal = !stepsIn && !response && chance(kitRoughness ? .002 : .01);
+        const deceased = fatal ? pick(fightersAtRisk) : null;
+        const severe = !stepsIn && response !== "retreat" && chance(kitRoughness ? .04 : .07);
+        const injured = (severe || chance(response === "retreat" || stepsIn ? .10 : .30)) &&
+            pick(fightersAtRisk.filter(cat => cat !== deceased));
         const lines = publicOpening ? [publicOpening] : [];
 
         CatConditions.recordContact(fighters, "close", state.day);
-        if (leaderStepsIn) {
-            for (const cat of fighters) cat.respect = clamp((cat.respect ?? 50) - 8, 0, 100);
-            lines.push(`${leader.name} pulled ${instigator.name} and ${other.name} apart and reprimanded them both. Both lost respect in the clan.`);
+        if (stepsIn) {
+            lines.push(`${intervener.name} stepped between ${instigator.name} and ${other.name}.`);
+        } else if (response) {
+            lines.push(`${other.name} managed to get clear without fighting back.`);
         } else {
             lines.push(`${instigator.name} and ${other.name} broke apart on their own.`);
         }
-        if (someoneIsInjured) {
-            const injured = pick(fighters.filter(cat => cat !== deceased));
-            injured.health = Math.max(1, injured.health - 8);
-            CatConditions.add(injured, "scrape", state.day, logEvent);
-            lines.push(`${injured.name} came away with a scrape.`);
+        if (injured) {
+            injured.health = Math.max(1, injured.health - (severe ? 18 : 8));
+            const recorded = CatConditions.add(injured, severe ? "brokenLeg" : "scrape", state.day, logEvent);
+            lines.push(recorded ? `${injured.name} came away with ${severe ? "a broken leg" : "a scrape"}.` :
+                `${injured.name} hurt ${CatPronouns.get(injured).possessive} ${severe ? "already broken leg" : "existing scrape"} in the fight.`);
         }
-        if (deceased) lines.push(`${deceased.name} died from an accidental injury during the fight.`);
+        const death = deceased && recordDeath(deceased, `${deceased.name} suffered a mortal injury during the fight.`,
+            undefined, [...fighters, ...camp.slice(0, 3)]);
+        if (death) lines.push(death.message);
+        const causedDeath = deceased === other && !other.alive;
+        const serious = causedDeath || deceased === other || (severe && injured === other);
+        const witnesses = [...new Set([...(stepsIn ? [intervener] : []), ...camp.slice(0, serious ? 5 : 3)])];
+        const incident = ClanDiscipline.record(state, instigator, {
+            kind: causedDeath ? "killing" : serious ? "severeHarm" : "fight", victim: other, witnesses,
+            evidence: other.alive || witnesses.length ? "witnessed" : "reported", intent: serious ? "reckless" : "deliberate"
+        });
+        if (incident) {
+            const loss = serious ? 18 : injured === other ? 10 : 6;
+            if (other.alive) {
+                Relationships.adjustTrust(other, instigator, -loss);
+                Relationships.setRelationship(other, instigator, relationship(other, instigator) - loss, relationship(instigator, other));
+            }
+            for (const cat of [...witnesses, ...(other.alive ? [other] : [])]) {
+                Leadership.adjustRespect(cat, instigator, -loss);
+                if (instigator.rank === "Leader" && cat !== other) Relationships.adjustTrust(cat, instigator, -loss);
+            }
+            if (instigator.rank === "Leader") Leadership.changeUnrest(state, serious ? 14 : 7);
+        }
         const outcome = lines.join(" ");
         recordCatEvent("clan_fight", fighters, {
             description: outcome, importance: deceased ? 5 : 3, fightOpeningRecorded: !!publicOpening, privateFightReason: privateReason
         });
-        if (deceased) {
-            recordDeath(deceased, lines.at(-1));
+        Relationships.recordFightStarted(instigator, other);
+        Relationships.recordFightGrudges(instigator, other, state.day);
+        if (deceased && !deceased.alive) {
             resolveLeadershipVacancy();
             if (state.playerCatId === deceased.id) state.playerCatId = livingCats()[0]?.id ?? null;
             if (selectedCatId === deceased.id) selectedCatId = state.playerCatId;
@@ -674,18 +797,17 @@
     };
     const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 
-    const escapeHtml = (value) =>
-        String(value).replace(/[&<>"']/g, c => ({
-            "&": "&amp;",
-            "<": "&lt;",
-            ">": "&gt;",
-            '"': "&quot;",
-            "'": "&#39;"
-        }[c]));
+    function adjustFaith(cat, amount) {
+        cat.faith = clamp((cat.faith ?? 50) + amount, 0, 100);
+    }
+
+    const { escapeHtml } = NarrativeText;
 
     let state;
     let selectedCatId = null;
     let profileView = {};
+    let clanProfileOpen = false;
+    let rosterPortraitObserver;
     let selectedView = "camp";
     let noticeTimer;
 
@@ -845,12 +967,12 @@
         return pick(Object.keys(weights));
     }
 
-    function getUniquePrefix(genes) {
+    function getUniquePrefix(genes, reservedPrefixes = []) {
         // Get prefixes that match the cat's appearance
         const preferredPrefixes = getCatPrefixChoices(genes);
 
         // Find prefixes that haven't already been used
-        const usedPrefixes = state.cats.map(cat => cat.prefix);
+        const usedPrefixes = [...state.cats.map(cat => cat.prefix), ...reservedPrefixes];
 
         const availablePrefixes = preferredPrefixes.filter(prefix =>
             !usedPrefixes.includes(prefix)
@@ -895,6 +1017,8 @@
 
         const role = overrides.rank ||
             (age < 6 ? "Kit" : age < 12 ? "Apprentice" : "Warrior");
+        const personality = overrides.personality || pick(PERSONALITIES);
+        const secondaryTraits = PERSONALITIES.filter(trait => trait !== personality);
 
         return {
             id: overrides.id || `cat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -909,7 +1033,11 @@
             genes,
             coatShade,
             whiteMarking,
-            personality: overrides.personality || pick(PERSONALITIES),
+            personality,
+            secondaryPersonality: secondaryTraits.includes(overrides.secondaryPersonality)
+                ? overrides.secondaryPersonality : pick(secondaryTraits),
+            senses: overrides.senses ? SensoryAccess.normalizeSenses(overrides.senses) :
+                SensoryAccess.generateSenses(Math.random),
             attractionToMales: overrides.attractionToMales ?? rand(0, 100),
             attractionToFemales: overrides.attractionToFemales ?? rand(0, 100),
 
@@ -955,6 +1083,7 @@
             parents: overrides.parents || [],
             bornDay: overrides.bornDay ?? state?.day ?? 1,
             fertility: overrides.fertility ?? rand(60, 90),
+            infertile: overrides.infertile ?? chance(.04),
             lastLitterDay: overrides.lastLitterDay ?? null,
             lastBreedingAttemptDay: overrides.lastBreedingAttemptDay ?? null,
             relationships: {
@@ -968,6 +1097,13 @@
             alive: true,
             notes: overrides.notes || [],
             memories: overrides.memories || []
+        };
+    }
+
+    function kitSkills() {
+        return {
+            hunting: 1, fighting: 1, stealth: 1, healing: 0, swimming: 0,
+            agility: 1, stamina: 1, curiosity: rand(1, 3), intuition: rand(1, 3)
         };
     }
 
@@ -993,10 +1129,40 @@
         };
     }
 
+    function bindCreatorPersonalities() {
+        const primary = $("catPersonality");
+        const secondary = $("catSecondaryPersonality");
+        const options = traits => traits.map(trait => new Option(prettyTrait(trait), trait));
+        const updateSecondary = () => {
+            const previous = secondary.value;
+            const choices = PERSONALITIES.filter(trait => trait !== primary.value);
+            const placeholder = new Option("Choose a trait", "");
+            placeholder.disabled = true;
+            secondary.replaceChildren(placeholder, ...options(choices));
+            secondary.value = choices.includes(previous) ? previous : "";
+            secondary.setCustomValidity("");
+        };
+
+        primary.replaceChildren(...options(PERSONALITIES));
+        primary.value = "curious";
+        primary.addEventListener("change", updateSecondary);
+        secondary.addEventListener("change", () => secondary.setCustomValidity(""));
+        updateSecondary();
+    }
+
     function createPlayerCat(event) {
         event.preventDefault();
 
         const form = new FormData(event.currentTarget);
+        const personality = form.get("personality");
+        const secondaryPersonality = form.get("secondaryPersonality");
+        if (!PERSONALITIES.includes(personality) || !PERSONALITIES.includes(secondaryPersonality) ||
+            personality === secondaryPersonality) {
+            const secondary = $("catSecondaryPersonality");
+            secondary.setCustomValidity("Choose two different personality traits.");
+            secondary.reportValidity();
+            return;
+        }
         const age = Number(form.get("age"));
         const name = String(form.get("name") || "").trim();
         console.log("Selected pattern:", form.get("pattern"));
@@ -1005,7 +1171,9 @@
             sex: String(form.get("sex")),
             age,
             rank: age < 6 ? "Kit" : age < 12 ? "Apprentice" : "Warrior",
-            personality: String(form.get("personality")),
+            personality,
+            secondaryPersonality,
+            senses: { vision: form.get("vision"), hearing: form.get("hearing") },
             eyeColor: String(form.get("leftEye") || "blue"),
             rightEyeColor: form.get("rightEye") === "same"
                 ? String(form.get("leftEye") || "blue")
@@ -1057,6 +1225,7 @@
             prey: 12,
             clanName: "WinterClan",
             cats: [],
+            exiledCats: [],
             starClan: [],
             log: [],
             playerCatId: null,
@@ -1066,7 +1235,7 @@
                 eventCooldowns: {},
                 pairEvents: {}
             },
-            version: 1
+            version: SAVE_VERSION
         };
 
         // Each new clan begins with eight randomized founders.
@@ -1109,7 +1278,7 @@
             },
             {
                 rank: "Elder",
-                minAge: 72,
+                minAge: ELDER_MIN_AGE,
                 maxAge: 120
             }
         ];
@@ -1265,8 +1434,25 @@
         });
     }
 
-    function recordDeath(cat, cause) {
-        if (!cat.alive) return;
+    function recordDeath(cat, cause, fatalCondition, witnesses = []) {
+        if (!cat.alive) return { revived: false, message: cause };
+        const revival = Leadership.spendLife(cat, state.day, cause, fatalCondition);
+        if (revival) {
+            if (!revival.repeated) {
+                logEvent("life lost", revival.message);
+                rememberEvent(cat, "leader_life_lost", { description: revival.message, importance: 5 });
+                for (const witness of [...new Set(witnesses)].filter(other => other !== cat && other.alive).slice(0, 3)) {
+                    const bond = relationship(witness, cat);
+                    const reaction = bond >= 35 ? "felt a rush of relief" :
+                        bond <= -20 ? "backed away, shaken" : "watched in awe";
+                    rememberEvent(witness, "witnessed_leader_revival", {
+                        description: `${witness.name} ${reaction} when ${cat.name} began to breathe again.`,
+                        participants: [cat.id], importance: 3
+                    });
+                }
+            }
+            return { revived: true, message: revival.message };
+        }
         cat.alive = false;
         cat.health = 0;
         cat.deathDay = state.day;
@@ -1332,6 +1518,40 @@
 
         const vigil = reactions.slice(0, 3).map(reaction => reaction.text).join(" ");
         logEvent("loss", `${cause}${vigil ? ` The clan gathered to mourn. ${vigil}` : ""}`);
+        updateCrushEligibility();
+        return { revived: false, message: cause };
+    }
+
+    function removeClanDuties(cat) {
+        const cats = livingCats();
+        const leader = resolveLeadershipVacancy() ?? cats.find(member => member.rank === "Leader");
+        for (const apprentice of cats.filter(member => member.rank === "Apprentice")) {
+            if (apprentice.nurseryMentorship?.originalMentorId === cat.id) delete apprentice.nurseryMentorship;
+            if (apprentice.mentorId !== cat.id) continue;
+            const eligible = candidate => candidate !== cat && candidate !== apprentice && !candidate.quarantined &&
+                candidate.health > 20 && candidate.age >= 12;
+            const replacement = apprentice.medicineTrack
+                ? cats.find(candidate => candidate.rank === "Medicine Cat" && eligible(candidate))
+                : chooseApprenticeMentor(leader, cats, eligible);
+            if (replacement) apprentice.mentorId = replacement.id;
+            else delete apprentice.mentorId;
+        }
+        delete cat.reservedMedicineKitId;
+    }
+
+    function exileCat(cat) {
+        if (!cat.alive || !state.cats.includes(cat)) return;
+        // Capture the cat before ending active Clan duties and mate ties.
+        state.exiledCats.push({ cat: JSON.parse(JSON.stringify(cat)), exiledDay: state.day });
+        for (const id of [...cat.relationships.mates]) {
+            const mate = getCat(id);
+            if (mate) endMateTie(mate, cat.id, "breakup", state.day);
+            endMateTie(cat, id, "breakup", state.day);
+        }
+        state.cats = state.cats.filter(member => member !== cat);
+        if (state.playerCatId === cat.id) state.playerCatId = livingCats()[0]?.id ?? null;
+        if (selectedCatId === cat.id) selectedCatId = state.playerCatId;
+        removeClanDuties(cat);
         updateCrushEligibility();
     }
 
@@ -1417,19 +1637,20 @@
         return getCat(state.playerCatId) || selectedCat();
     }
 
-    function logEvent(type, text) {
+    function logEvent(type, text, care) {
         state.log.unshift({
             day: state.day,
             season: SEASONS[state.seasonIndex],
             type,
-            text
+            text,
+            ...(care && { care })
         });
 
         if (state.log.length > 120) state.log.length = 120;
     }
 
     function showNotice(text) {
-        $("notice").textContent = text;
+        $("notice").innerHTML = NarrativeText.toHtml(text);
 
         clearTimeout(noticeTimer);
         $("notice").classList.add("notice-pop");
@@ -1470,6 +1691,7 @@
     }
 
     function render() {
+        $("advanceDayBtn").disabled = Boolean(state.clanExtinct);
         $("seasonLabel").textContent = currentDate();
         $("foodLabel").textContent = `Prey: ${state.prey}`;
         $("foodForecast").textContent = mealForecastText();
@@ -1479,6 +1701,8 @@
         renderRoster();
         renderBreeding();
         renderTerritory();
+        renderMedicineAlert();
+        if (selectedView === "medicine") renderMedicineDen();
         renderChronicle();
         if (selectedView === "starclan") renderStarClan();
     }
@@ -1532,7 +1756,7 @@
         const cats = livingCats();
         $("vigilBtn").hidden = !pendingVigil();
 
-        $("campGreeting").textContent = state.day === 1
+        $("campGreeting").textContent = state.clanExtinct ? CLAN_ENDING : state.day === 1
             ? "The forest is waking."
             : `${seasonName()} brings another day.`;
 
@@ -1544,8 +1768,10 @@
 
         const c = playerCat();
 
+        renderCampAlert(c);
         renderDeputyAppointment(c);
         renderLeaderAppointment(c);
+        renderLeaderDuties(c);
         $("selectedCatCard").innerHTML = c
             ? miniProfileHtml(c)
             : `<p class="empty-state">No cats remain.</p>`;
@@ -1554,28 +1780,66 @@
             const miniCanvas = $("miniProfileCatCanvas");
 
             if (miniCanvas) {
-                const traits = {
-                    ...phenotype(c.genes),
-                    coatShade: c.coatShade,
-                    whiteMarking: c.whiteMarking,
-                    eyeColor: c.eyeColor,
-                    rightEyeColor: c.rightEyeColor
-                };
-
-                CatRenderer.renderIcon(miniCanvas, traits, {
-                    artwork: getCatArtwork(c)
-                });
+                renderCatPortrait(miniCanvas, c);
             }
         }
     }
 
 
+    function chronicleCare(event) {
+        if (event.care) return event.care;
+        const text = event.text ?? "";
+        if (event.type === "condition") {
+            const onset = /^(.+) began showing signs of [^.]+\.$/.exec(text);
+            if (onset) return { patientName: onset[1], step: "onset" };
+            const admission = /^(.+) is resting in the medicine cat's den\.$/.exec(text);
+            if (admission) return { patientName: admission[1], step: "admission" };
+        }
+        if (event.type === "treatment") {
+            const treatment = /(?: managed to [^.]+ for | provided basic care for )(.+?)\.(?: Recovery has begun\.| The condition is stabilized for now\.)/.exec(text) ??
+                / gave (.+?) (?:the final dose\.|dose \d+ of \d+\.|a remedy to help recovery along\.)/.exec(text) ??
+                / did not help (.+?)\./.exec(text);
+            if (treatment && !/^(himself|herself|themself|themselves)$/.test(treatment[1])) {
+                return { patientName: treatment[1], step: "treatment" };
+            }
+        }
+    }
+
+    function chronicleEntries(events) {
+        const notes = events.map(chronicleCare);
+        const idsByName = new Map();
+        for (const note of notes) {
+            if (!note?.patientId) continue;
+            if (!idsByName.has(note.patientName)) idsByName.set(note.patientName, note.patientId);
+            else if (idsByName.get(note.patientName) !== note.patientId) idsByName.set(note.patientName, null);
+        }
+        const groups = new Map();
+        const entries = [];
+        for (const [index, event] of events.entries()) {
+            const note = notes[index];
+            if (!note || (!note.patientId && idsByName.get(note.patientName) === null)) {
+                entries.push(event);
+                continue;
+            }
+            const patient = note.patientId ?? idsByName.get(note.patientName) ?? `legacy:${note.patientName}`;
+            if (!groups.has(patient)) {
+                groups.set(patient, { ...event, notes: [] });
+                entries.push(groups.get(patient));
+            }
+            groups.get(patient).notes.push({ ...note, text: event.text });
+        }
+        const order = { onset: 0, admission: 1, treatment: 2 };
+        return entries.map(event => event.notes?.length > 1 ? {
+            type: "medicine den",
+            text: event.notes.reverse().sort((a, b) => order[a.step] - order[b.step]).map(note => note.text).join(" ")
+        } : event);
+    }
+
     function renderChronicle() {
         const days = new Map();
         for (const event of state.log) {
-            const date = `${event.season} · Day ${event.day}`;
-            if (!days.has(date)) days.set(date, []);
-            days.get(date).push(event);
+            if (!days.has(event.day)) days.set(event.day, []);
+            days.get(event.day).push(event);
         }
 
         $("chronicleList").innerHTML = Array.from(days.values(), events => `
@@ -1585,10 +1849,10 @@
                     <span class="chronicle-day-season">${escapeHtml(events[0].season)}</span>
                 </header>
                 <ul class="chronicle-day-events">
-                    ${events.map(event => `
+                    ${chronicleEntries(events).map(event => `
                         <li class="chronicle-record">
                             <span class="chronicle-record-type">${escapeHtml(eventTypeLabel(event.type))}</span>
-                            <p class="chronicle-record-text">${escapeHtml(String(event.text ?? "").trim())}</p>
+                            <p class="chronicle-record-text">${NarrativeText.toHtml(String(event.text ?? "").trim())}</p>
                         </li>
                     `).join("")}
                 </ul>
@@ -1622,103 +1886,131 @@
         return `<div class="event-item">
       <span class="event-dot"></span>
       <div>
-        ${escapeHtml(e.text)}
+        ${NarrativeText.toHtml(e.text)}
         <small>${escapeHtml(e.season)} · Day ${e.day} · ${escapeHtml(eventTypeLabel(e.type))}</small>
       </div>
     </div>`;
     }
 
     function miniProfileHtml(c) {
-        return `<div class="profile-heading">
-      <div class="profile-name">${escapeHtml(c.name)}</div>
-      <div class="profile-meta">
-        ${escapeHtml(rankLabel(c))} · ${escapeHtml(c.sex)} · ${ageLabel(c.age)}
+        const note = c.notes?.at(-1);
+        return `<div class="selected-cat-summary">
+      <div class="selected-cat-portrait">
+        <canvas id="miniProfileCatCanvas" aria-hidden="true"></canvas>
       </div>
-      <div class="tag-row">
-      <span class="tag">${escapeHtml(c.personality)}</span>
+      <div>
+        <h3 class="profile-name">${escapeHtml(c.name)}</h3>
+        <div class="profile-meta">${escapeHtml(rankLabel(c))} · ${escapeHtml(c.sex)} · ${ageLabel(c.age)}</div>
+        <div class="tag-row">
+          ${c.rank === "Leader" ? `<span class="tag">${Leadership.lifeLabel(c)}</span>` : ""}
+          <span class="tag">${escapeHtml(c.personality)}</span>
+          ${c.secondaryPersonality ? `<span class="tag">${escapeHtml(c.secondaryPersonality)}</span>` : ""}
+        </div>
+        <button type="button" class="button small selected-cat-profile" data-open-cat="${escapeHtml(c.id)}">View full profile</button>
+      </div>
     </div>
-    </div>
-
-    <div class="profile-illustration">
-      <canvas id="miniProfileCatCanvas"></canvas>
-    </div>
-    <p class="muted">${escapeHtml(catBio(c))}</p>
-    <button class="button small" data-open-cat="${c.id}">view full profile</button>`;
+    ${note ? `<div class="selected-cat-note">
+      <h4>Latest note</h4>
+      <p>${escapeHtml(note)}</p>
+    </div>` : ""}`;
     }
 
-    function catBio(c) {
-        const p = phenotype(c.genes);
-        const note = c.notes.at(-1) || StoryEvents.formatText("{cat:Possessive} story is still unfolding.", { cat: c });
-        return `${c.name} is a ${c.personality} cat with ${p.base} ${p.pattern} markings and ${p.fur} fur. ${note}`;
+    function catDescription(c, p = phenotype(c.genes)) {
+        const allWhite = c.whiteMarking === "white" || p.pattern === "white";
+        const color = allWhite || p.whiteAmount === "high white" ? "white" : p.base;
+        const article = /^[aeiou]/i.test(c.personality) ? "an" : "a";
+        const pattern = p.pattern === "solid" ? "a solid coat" : `${p.pattern} markings`;
+        const coat = allWhite ? `${p.fur} fur` : `${pattern} and ${p.fur} fur`;
+        return `${c.name} is ${article} ${c.personality} ${color} cat with ${coat}.`;
     }
 
-    function renderCatPortrait(canvas, cat) {
-        CatRenderer.renderIcon(canvas, {
+    function catArtworkTraits(cat) {
+        return {
             ...phenotype(cat.genes),
             coatShade: cat.coatShade,
             whiteMarking: cat.whiteMarking,
             eyeColor: cat.eyeColor,
             rightEyeColor: cat.rightEyeColor
-        }, { artwork: getCatArtwork(cat) });
+        };
+    }
+
+    function renderCatPortrait(canvas, cat) {
+        CatRenderer.renderIcon(canvas, catArtworkTraits(cat), { artwork: getCatArtwork(cat) });
+    }
+
+    function observeRosterPortraits(roster, cats) {
+        const canvases = [...roster.querySelectorAll("canvas")];
+        if (!("IntersectionObserver" in window)) {
+            canvases.forEach((canvas, index) => renderCatPortrait(canvas, cats[index]));
+            return;
+        }
+
+        const catsByCanvas = new Map(canvases.map((canvas, index) => [canvas, cats[index]]));
+        rosterPortraitObserver = new IntersectionObserver((entries, observer) => {
+            if (rosterPortraitObserver !== observer || selectedView !== "clan" || roster.closest("[hidden]")) return;
+            for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                observer.unobserve(entry.target);
+                renderCatPortrait(entry.target, catsByCanvas.get(entry.target));
+                catsByCanvas.delete(entry.target);
+            }
+        }, { rootMargin: "120px" });
+        canvases.forEach(canvas => rosterPortraitObserver.observe(canvas));
     }
 
     function renderRoster() {
+        if (selectedView !== "clan") return;
+
+        rosterPortraitObserver?.disconnect();
+        rosterPortraitObserver = undefined;
+        const cat = clanProfileOpen ? selectedCat() : null;
+        $("clanRosterIntro").hidden = Boolean(cat);
+        $("clanRosterPanel").hidden = Boolean(cat);
+        $("catDetails").hidden = !cat;
+
+        if (cat) {
+            const details = $("catDetails");
+            const mentorOpen = profileView.catId === cat.id && details.querySelector(".profile-mentor")?.open;
+            if (profileView.catId !== cat.id) {
+                profileView = { catId: cat.id, tab: "overview", filter: "all", shared: "", showAll: false };
+            }
+
+            details.innerHTML = fullProfileHtml(cat);
+            if (mentorOpen) details.querySelector(".profile-mentor")?.setAttribute("open", "");
+            CatRenderer.renderCat($("fullProfileCatCanvas"), catArtworkTraits(cat), {
+                artwork: getCatArtwork(cat), frameBody: true
+            });
+            const catsById = new Map(clanHistoryCats().map(other => [other.id, other]));
+            details.querySelectorAll("[data-profile-portrait]").forEach(canvas => {
+                const other = catsById.get(canvas.dataset.profilePortrait);
+                if (other?.genes) renderCatPortrait(canvas, other);
+            });
+            return;
+        }
+
         const filter = $("rankFilter").value;
         const cats = livingCats();
         const queens = filter === "Queen" ? queenDutyCats(cats) : null;
-
         const visibleCats = cats
             .filter(c => filter === "all" || rankLabel(c) === filter || queens?.has(c))
-            .sort((a, b) =>
-                RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank) ||
-                a.name.localeCompare(b.name)
-            );
+            .sort((a, b) => {
+                const rankOrder = RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank);
+                if (rankOrder) return rankOrder;
+                const ageOrder = a.rank === "Medicine Cat" || a.rank === "Warrior" ? b.age - a.age : 0;
+                return ageOrder || a.name.localeCompare(b.name);
+            });
 
         $("catCount").textContent = visibleCats.length;
-
-        $("catRoster").innerHTML = visibleCats.map(c =>
-            `<button class="cat-row ${c.id === (selectedCatId || state.playerCatId) ? "selected" : ""}" data-select-cat="${c.id}">
-        <span class="cat-row-info">
-          <span class="cat-row-name">${escapeHtml(c.name)}</span>
-          <span class="cat-row-sub">${escapeHtml(rankLabel(c))} · ${ageLabel(c.age)}</span>
-        </span>
-        <span class="cat-row-badge">${c.health < 40 ? "Unwell" : escapeHtml(c.personality)}</span>
-      </button>`
-        ).join("") || `<p class="empty-state">No cats match this filter.</p>`;
-
-        const c = selectedCat();
-        if (profileView.catId !== c?.id) {
-            profileView = { catId: c?.id, tab: "overview", filter: "all", shared: "", showAll: false };
-        }
-
-        $("catDetails").innerHTML = c
-            ? fullProfileHtml(c)
-            : `<p class="empty-state">No cats remain.</p>`;
-
-        if (c) {
-            const traits = {
-                ...phenotype(c.genes),
-                coatShade: c.coatShade,
-                whiteMarking: c.whiteMarking,
-                eyeColor: c.eyeColor,
-                rightEyeColor: c.rightEyeColor
-            };
-
-            const faceCanvas = $("profileCatCanvas");
-            const fullCanvas = $("fullProfileCatCanvas");
-
-            const artwork = getCatArtwork(c);
-
-            if (faceCanvas) {
-                renderCatPortrait(faceCanvas, c);
-            }
-
-            if (fullCanvas) {
-                CatRenderer.renderCat(fullCanvas, traits, {
-                    artwork
-                });
-            }
-        }
+        const roster = $("catRoster");
+        roster.innerHTML = visibleCats.map(c => `<button type="button" class="roster-cat" data-select-cat="${escapeHtml(c.id)}">
+            <span class="roster-cat-art"><canvas aria-hidden="true"></canvas></span>
+            <span class="roster-cat-info">
+                <strong>${escapeHtml(c.name)}</strong>
+                <span class="muted">${escapeHtml(rankLabel(c))} · ${ageLabel(c.age)}</span>
+                ${c.health < 40 ? '<span class="tag">Unwell</span>' : ""}
+            </span>
+        </button>`).join("") || '<p class="empty-state">No cats match this filter.</p>';
+        observeRosterPortraits(roster, visibleCats);
     }
 
     function fullProfileHtml(c) {
@@ -1727,86 +2019,101 @@
                 ["hunting", "fighting", "stealth", "healing", "swimming", "climbing", "agility", "stamina"].includes(k)
             );
         const conditions = CatConditions.describe(c, state.day);
-        if (c.pregnancy) conditions.push(`Pregnant · kits due Day ${c.pregnancy.dueDay} · staying off patrols`);
+        if (c.pregnancy) conditions.push(`Expecting kits on Day ${c.pregnancy.dueDay}\nCurrently staying off patrols`);
         if (c.griefUntilDay > state.day) conditions.push("grieving · slower daily energy recovery");
+        if (c.rank === "Prisoner") conditions.push(`Confined to camp until Day ${c.prisonUntilDay}`);
+        if (c.discipline?.chores > 0) conditions.push(`Probationary chores remaining: ${c.discipline.chores}`);
+        if (ClanDiscipline.supervisedKit(c, state.day)) conditions.push("Under nursery supervision");
+        if (c.rank === "Kit" && ClanDiscipline.progressAge(c) > 6 && c.age < ClanDiscipline.progressAge(c)) {
+            conditions.push(`Apprenticeship delayed until ${ClanDiscipline.progressAge(c)} moons`);
+        }
 
         const isPlayer = c.id === state.playerCatId;
+        const profileTabs = isPlayer ? ["Overview", "Goals", "Relationships", "Memories"] :
+            ["Overview", "Relationships", "Memories"];
+        const activeTab = profileTabs.find(label => label.toLowerCase() === profileView.tab)?.toLowerCase() ?? "overview";
         const viewpoint = playerCat();
         const talkedToday = viewpoint && talkedToClanmateToday(viewpoint, c);
 
-        return `<div class="profile-heading">
-      <div class="profile-name">${escapeHtml(c.name)}</div>
-      <div class="profile-meta">
-        ${escapeHtml(rankLabel(c))} · ${escapeHtml(c.sex)} · ${ageLabel(c.age)}
+        return `<button type="button" class="button small" data-profile-back>← Back to clan roster</button>
+    <header class="cat-profile-hero">
+      <div class="profile-illustration">
+        <canvas id="fullProfileCatCanvas" aria-hidden="true"></canvas>
       </div>
-      <div class="tag-row">
-        <span class="tag">${escapeHtml(c.personality)}</span>
-        ${isPlayer ? '<span class="tag">your viewpoint</span>' : ""}
+      <div class="profile-heading">
+        <h3 class="profile-name" id="catProfileName" tabindex="-1">${escapeHtml(c.name)}</h3>
+        <div class="profile-meta">${escapeHtml(rankLabel(c))} · ${escapeHtml(c.sex)} · ${ageLabel(c.age)}</div>
+        <div class="tag-row">
+          ${c.rank === "Leader" ? `<span class="tag">${Leadership.lifeLabel(c)}</span>` : ""}
+          <span class="tag">${escapeHtml(c.personality)}</span>
+          ${c.secondaryPersonality ? `<span class="tag">${escapeHtml(c.secondaryPersonality)}</span>` : ""}
+          ${isPlayer ? '<span class="tag">your viewpoint</span>' : ""}
+        </div>
+        <div class="action-row profile-actions">
+          ${!isPlayer && c.alive && !c.quarantined && viewpoint && !viewpoint.quarantined ? `
+            <button type="button" class="button primary small" data-spend-time="${escapeHtml(c.id)}"${talkedToday ? " disabled" : ""}>
+              ${talkedToday ? "Already talked today" : "Spend time together"}
+            </button>` : ""}
+          ${isPlayer ? "" : `<button class="button small" data-play-as="${escapeHtml(c.id)}">Play as this cat</button>`}
+          <button class="button small" data-promote="${escapeHtml(c.id)}">Change rank</button>
+        </div>
+        ${c.rank === "Apprentice" ? profileApprenticeControls(c, isPlayer) : ""}
       </div>
-    </div>
-
-    <div class="profile-illustration">
-      <canvas id="fullProfileCatCanvas"></canvas>
-    </div>
-
-    ${!isPlayer && c.alive && !c.quarantined && viewpoint && !viewpoint.quarantined ? `
-    <div class="action-row">
-      <button type="button" class="button primary small" data-spend-time="${escapeHtml(c.id)}"${talkedToday ? " disabled" : ""}>
-        ${talkedToday ? "Already talked today" : "Spend time together"}
-      </button>
-    </div>` : ""}
-
-    ${conditions.length ? `
-    <div class="profile-section">
-      <h4>Conditions</h4>
-      <ul>${conditions.map(condition => `<li>${escapeHtml(condition)}</li>`).join("")}</ul>
-    </div>` : ""}
+    </header>
+    ${conditions.length && activeTab !== "overview" ? `
+      <section class="profile-section"><h4>Conditions</h4>${profileConditionList(conditions)}</section>` : ""}
     <nav class="profile-tabs" aria-label="Cat profile">
-      ${["Overview", "Relationships", "Memories"].map(label => {
+      ${profileTabs.map(label => {
           const tab = label.toLowerCase();
           return `<button type="button" class="profile-tab" data-profile-tab="${tab}"
-              aria-controls="profilePanel" aria-current="${profileView.tab === tab ? "true" : "false"}">${label}</button>`;
+              aria-controls="profilePanel" aria-current="${activeTab === tab ? "true" : "false"}">${label}</button>`;
       }).join("")}
     </nav>
     <div id="profilePanel" tabindex="-1">
-    <br>
-      ${profileView.tab === "relationships" ? profileRelationshipsHtml(c) :
-          profileView.tab === "memories" ? profileMemoriesHtml(c) : profileOverviewHtml(c, skills, isPlayer)}
+      ${activeTab === "goals" ? profileGoalsHtml(c) :
+          activeTab === "relationships" ? profileRelationshipsHtml(c) :
+          activeTab === "memories" ? profileMemoriesHtml(c) : profileOverviewHtml(c, skills, conditions)}
     </div>`;
     }
 
-    function profileOverviewHtml(c, skills, isPlayer) {
-        const p = phenotype(c.genes);
-        const viewpoint = getCat(state.playerCatId);
-        const quirk = ClanQuirks.profile(c, viewpoint);
+    function profileConditionList(conditions) {
+        return `<ul class="profile-conditions" role="list">${conditions.map(condition => `
+          <li><span class="profile-warning-icon" aria-hidden="true">!</span><span>${escapeHtml(condition)}</span></li>`).join("")}</ul>`;
+    }
+
+    function profileSensoryAccess(cat) {
+        if (!SensoryAccess.hasSensoryLoss(cat)) return "";
+        const { vision, hearing } = cat.senses;
+        const descriptions = [
+            vision === "absent" ? "Blind" : vision === "partial" ? "Low vision" : "",
+            hearing === "absent" ? "Deaf" : hearing === "partial" ? "Hard of hearing" : ""
+        ].filter(Boolean);
+        const cue = SensoryAccess.activeCue(cat);
+        const labels = SensoryAccess.CUE_LABELS;
+        const retraining = SensoryAccess.retrainingSkills(cat);
         return `
-    <p>${escapeHtml(catBio(c))}</p>
+            <p>${descriptions.join(" · ")}</p>
+            ${retraining.length ? `<p>Relearning ${escapeHtml(retraining.join(", "))}.</p>` : ""}
+            ${cat.knowsPinewoodRoute ? "<p>Familiar with the Pinewood trail.</p>" : ""}
+            ${cat.id === state.playerCatId ? `
+                <label for="preferredSensoryCue">Preferred cue</label>
+                <select id="preferredSensoryCue">
+                    ${SensoryAccess.cueOptions(cat).map(option =>
+                        `<option value="${option}"${option === cue ? " selected" : ""}>${labels[option]}</option>`).join("")}
+                </select>
+            ` : `<p>Preferred cue · ${labels[cue]}</p>`}
+        `;
+    }
 
-    ${quirk ? `<section class="profile-section">
-      <h4>Discovered quirk</h4>
-      <p><strong>${escapeHtml(quirk.title)}</strong>${quirk.description ? ` · ${escapeHtml(quirk.description)}` : ""}</p>
-      ${quirk.motive ? `<p><strong>Hidden motive</strong> · ${escapeHtml(quirk.motive)}</p>` : ""}
-    </section>` : ""}
-
-    <div class="action-row">
-      <button class="button primary small" data-play-as="${c.id}">
-        ${isPlayer ? "Current viewpoint" : "Play as this cat"}
-      </button>
-      <button class="button small" data-promote="${c.id}">Change rank</button>
-    </div>
-
-    ${c.rank === "Apprentice" ? `
-    <div class="profile-section">
-    <h4>Apprentice Training</h4>
-    <p>
-      Mentor: ${escapeHtml(
-            livingCats().find(m => m.id === c.mentorId)?.name
-            || "Unassigned"
-        )
-                }
-    </p>
+    function profileApprenticeControls(c, isPlayer) {
+        const mentor = getCat(c.mentorId);
+        const practice = isPlayer ? "" : ApprenticeExams.practiceStatus(c, state.day);
+        return `<details class="profile-mentor">
+          <summary>Mentor &amp; exams</summary>
+          <p>Mentor: ${escapeHtml(mentor?.name || "Unassigned")}</p>
     ${ApprenticeExams.isCandidate(c) ? `
       <p><strong>Warrior exam</strong> · ${escapeHtml(ApprenticeExams.status(c, state.day))}</p>
+      ${practice ? `<p><strong>Practice goal</strong> · ${escapeHtml(practice)}</p>` : ""}
     ` : ""}
     ${MedicineExams.isCandidate(c) ? `
       <p><strong>Medicine cat exam</strong> · ${escapeHtml(medicineExamStatus(c))}</p>
@@ -1818,29 +2125,108 @@
     ` : ""}
     <button
       class="button small"
-      data-assign-mentor="${c.id}"
+      data-assign-mentor="${escapeHtml(c.id)}"
     >
       Assign Mentor
     </button>
-  </div>
-` : ""}
+        </details>`;
+    }
 
-    <div class="profile-section">
-      <h4>Wellbeing</h4>
+    function mentorshipGoalDescription(cat) {
+        const apprentice = getCat(cat.mentorshipGoal?.apprenticeId);
+        if (apprentice?.rank !== "Apprentice" ||
+            (apprentice.mentorId !== cat.id && apprentice.nurseryMentorship?.originalMentorId !== cat.id)) return "";
+        return `Guide ${apprentice.name} through apprenticeship.`;
+    }
+
+    function profileGoalsHtml(cat) {
+        const entries = [];
+        const investigations = ClanIncidents.openPatrolCases(cat);
+        const practice = ApprenticeExams.practiceStatus(cat, state.day);
+        if (practice) entries.push({ title: "Warrior exam practice", description: practice });
+
+        const social = cat.socialGoal;
+        const other = getCat(social?.targetId);
+        if (other && state.day < social.expiresDay) {
+            if (social.kind === "grief" && other.griefUntilDay > state.day) {
+                entries.push({ title: "Check in on a grieving cat", description: `Offer ${other.name} company when they're ready.` });
+            } else if (social.kind === "amends" && Relationships.grudgeWith(other, cat)?.grievances.some(entry =>
+                entry.incidentId === social.incidentId && !entry.privateOwnerId)) {
+                const timing = social.retryDay > state.day ? ` Give them space until Day ${social.retryDay}.` : "";
+                entries.push({ title: "Make amends", description: `Speak with ${other.name} about what happened.${timing}` });
+            }
+        }
+
+        const aspiration = mentorshipGoalDescription(cat);
+        if (aspiration) {
+            const apprentice = getCat(cat.mentorshipGoal.apprenticeId);
+            const timing = apprentice.mentorId === cat.id ? "" : " Paused while another cat is mentoring them.";
+            entries.push({ title: "Mentorship aspiration", description: aspiration + timing });
+        }
+        if (cat.familyGoalDay != null) {
+            entries.push({ title: "Raise a family", description: cat.pregnancy
+                ? `Prepare for the litter due on Day ${cat.pregnancy.dueDay}.`
+                : "Consider adoption or raising a litter together." });
+        }
+
+        return `<section class="profile-card">
+            <h4>Goals</h4>
+            ${entries.length ? `<ul class="profile-card-list">
+                ${entries.map(({ title, description }) => `<li><strong>${escapeHtml(title)}</strong>
+                    <p>${escapeHtml(description)}</p></li>`).join("")}
+            </ul>` : "<p>No current goals.</p>"}
+            ${ClanIncidents.pendingPatrolConfession(cat) ?
+                '<button type="button" class="button small" data-patrol-confession>Speak privately to Clan leadership</button>' : ""}
+            ${investigations.map(incident =>
+                `<button type="button" class="button small" data-patrol-investigation="${escapeHtml(incident.id)}">
+                    Investigate ${escapeHtml(incident.patientName)}’s disappearance
+                </button>`).join("")}
+        </section>`;
+    }
+
+    function profileOverviewHtml(c, skills, conditions) {
+        const p = phenotype(c.genes);
+        const recentNote = c.notes.at(-1);
+        const quirk = ClanQuirks.profile(c, getCat(state.playerCatId));
+        const connections = profileRelationshipCards(c, "all").slice(0, 3);
+        const latest = visibleProfileMemories(c)[0];
+        const aspiration = c.id === state.playerCatId ? "" : mentorshipGoalDescription(c);
+        const fertilityFinding = FamilyPlanning.knownFinding(c, playerCat());
+        return `
+    <div class="profile-bio">
+      <p>${escapeHtml(catDescription(c, p))}</p>
+      ${aspiration ? `<p><strong>Aspiration</strong> · ${escapeHtml(aspiration)}</p>` : ""}
+      ${recentNote || quirk ? `<div class="profile-highlights">
+        ${recentNote ? `<section class="profile-highlight profile-highlight-activity">
+          <h4><span class="profile-highlight-icon" aria-hidden="true">&#9719;</span> Recent activity</h4>
+          <p>${escapeHtml(recentNote)}</p>
+        </section>` : ""}
+        ${quirk ? `<section class="profile-highlight profile-highlight-quirk">
+          <h4><span class="profile-highlight-icon" aria-hidden="true">&#10022;</span> Discovered quirk</h4>
+          <p><strong>${escapeHtml(quirk.title)}</strong>${quirk.description ? ` · ${escapeHtml(quirk.description)}` : ""}</p>
+          ${quirk.motive ? `<p class="profile-quirk-motive"><strong>Hidden motive</strong> · ${escapeHtml(quirk.motive)}</p>` : ""}
+        </section>` : ""}
+      </div>` : ""}
+    </div>
+    <div class="profile-overview-grid">
+      <section class="profile-card">
+        <h4>Wellbeing</h4>
       ${meterHtml("Health", c.health)}
       ${meterHtml("Energy", c.energy)}
       ${meterHtml("Hunger", 100 - c.hunger)}
-    </div>
-
-    <div class="profile-section">
-        <h4>Standing & Beliefs</h4>
+      ${profileSensoryAccess(c)}
+      ${fertilityFinding ? `<p><strong>Private fertility finding</strong> · ${fertilityFinding === "infertile"
+        ? "Unable to conceive biological kits." : "No fertility barrier found."}</p>` : ""}
+      <div style="margin-top: 20px;">${conditions.length ? profileConditionList(conditions) : ""} </div>
+      </section>
+      <section class="profile-card">
+        <h4>Standing &amp; Beliefs</h4>
         ${meterHtml("Respect", c.respect ?? 50)}
         ${meterHtml("Trust", c.trust ?? 50)}
         ${meterHtml("Faith", c.faith ?? 50)}
-    </div>
-
-    <div class="profile-section">
-      <h4>Skills</h4>
+      </section>
+      <section class="profile-card">
+        <h4>Skills</h4>
       <div class="trait-grid">
         ${skills.map(([k, base]) => {
             const value = CatConditions.skill(c, k);
@@ -1851,11 +2237,12 @@
           </div>`;
         }).join("")}
       </div>
-    </div>
-
-    <div class="profile-section">
-      <h4>Visible traits</h4>
+      </section>
+      <section class="profile-card">
+        <h4>Visible traits</h4>
       <div class="trait-grid">
+        ${traitHtml("Primary personality", c.personality)}
+        ${c.secondaryPersonality ? traitHtml("Secondary personality", c.secondaryPersonality) : ""}
         ${traitHtml("Left eye", c.eyeColor || "unknown")}
         ${traitHtml("Right eye", c.rightEyeColor || c.eyeColor || "unknown")}
         ${traitHtml("Coat color", p.base)}
@@ -1863,10 +2250,9 @@
         ${traitHtml("Fur length", p.fur)}
         ${traitHtml("White markings", p.whiteAmount)}
       </div>
-    </div>
-
-    <details class="profile-section profile-genetics">
-      <summary>Genetic profile</summary>
+      </section>
+      <section class="profile-card">
+        <h4>Genetic profile</h4>
       <div class="trait-grid">
         ${["B", "D", "L", "S", "A", "W"].map(k =>
                     traitHtml(geneNames[k], geneText(c.genes, k))
@@ -1874,10 +2260,34 @@
       </div>
       <p class="fine-print">
         B/b = base pigment · D/d = pigment dilution · L/l = fur length ·
-        S/s = white spotting · A/a = agouti/tabby · W/w = warm-pigment modifier.
-        This prototype uses simplified independent loci; it does not model every real cat gene or sex-linked inheritance.
+        S/s = white spotting · A/a = agouti/tabby · W/w = warm-pigment modifier
       </p>
-    </details>`;
+      </section>
+      <section class="profile-card">
+        <h4>Relationships</h4>
+        ${connections.length ? `<ul class="profile-connections">${connections.map(({ other, bond, ties }) => `
+          <li>
+            ${profilePortraitHtml(other)}
+            <span><strong>${escapeHtml(other.name)}</strong>${ties.length ? `<small>${escapeHtml(ties[0])}</small>` : ""}</span>
+            <small>Bond ${signedBond(bond)}</small>
+          </li>`).join("")}</ul>` : '<p class="muted">No relationships yet.</p>'}
+        <button type="button" class="button small" data-profile-tab="relationships">View relationships</button>
+      </section>
+    </div>
+    ${latest ? `<section class="profile-card profile-latest-memory">
+      <h4>Latest memory</h4>
+      <p>${latest.day == null ? "" : `Day ${escapeHtml(latest.day)} · `}${escapeHtml(profileMemoryTitle(latest))}</p>
+      <button type="button" class="button small" data-profile-tab="memories">View memories</button>
+    </section>` : ""}`;
+    }
+
+    function profilePortraitHtml(cat) {
+        if (!cat.genes) return "";
+        return `<span class="profile-portrait"><canvas data-profile-portrait="${escapeHtml(cat.id)}" aria-hidden="true"></canvas></span>`;
+    }
+
+    function signedBond(bond) {
+        return bond > 0 ? `+${bond}` : bond;
     }
 
     function profileControl(key, value, label, activeValue) {
@@ -1949,10 +2359,11 @@
                 false_rumor: "for spreading a false rumor",
                 unfair_accusation: `for accusing ${CatPronouns.get(cat).object} of spoiling a hunt`,
                 fresh_kill_dispute: `for calling ${CatPronouns.get(cat).object} out over how fresh-kill was shared`,
-                unfair_medicine_den_accusation: "for making an unsupported accusation about a death in the medicine den",
+                unfair_medicine_den_accusation: "for making an unsupported accusation about a death in the medicine cat's den",
                 betrayal_of_care: "for betraying a patient’s trust",
                 public_insult: `for insulting ${CatPronouns.get(cat).object} in front of the Clan`,
-                patrol_credit: "for taking all the credit for a patrol"
+                patrol_credit: "for taking all the credit for a patrol",
+                clan_fight: "because of their fight in camp"
             };
             description += ` ${cat.name} ${past ? "distrusted" : "distrusts"} ${name} ${reasons[grievance.cause]}.`;
         }
@@ -1975,8 +2386,7 @@
         return description;
     }
 
-    function profileRelationshipsHtml(cat) {
-        const filters = ["All", "Family", "Friends", "Romance", "Rivals", "Enemies"];
+    function profileRelationshipCards(cat, filter) {
         const cards = [];
 
         for (const other of clanHistoryCats()) {
@@ -2007,20 +2417,34 @@
             };
 
             if (mate) addTie("romance", other.alive ? "Mate" : "Late Mate");
-            if (cat.parents?.includes(other.id)) addTie("family", "Parent");
-            if (other.parents?.includes(cat.id)) addTie("family", "Offspring");
+            if (cat.parents?.includes(other.id)) {
+                addTie("family", cat.adoptedDay != null ? "Adoptive Parent" : "Parent");
+            }
+            if (other.parents?.includes(cat.id)) {
+                addTie("family", other.adoptedDay != null ? "Adopted Offspring" : "Offspring");
+            }
             if (cat.parents?.some(id => other.parents?.includes(id))) {
+                const relatedByAdoption = cat.adoptedDay != null || other.adoptedDay != null;
                 const littermate = cat.bornDay != null && cat.bornDay === other.bornDay;
-                addTie("family", littermate ? "Littermate" : "Sibling");
+                addTie("family", relatedByAdoption ? "Adopted Sibling" : littermate ? "Littermate" : "Sibling");
             }
             if (bestFriend) addTie("friends", "Best Friend");
-            if (rivalries.some(rivalry => rivalry.kind !== "shared_crush")) addTie("rivals", "Rival");
+            if (rivalries.some(rivalry => rivalry.kind !== "shared_crush")) {
+                const tone = Relationships.rivalryTone(cat, other);
+                addTie("rivals", tone === "friendly" ? "Friendly Rival" : tone === "bitter" ? "Bitter Rival" : "Rival");
+            }
             if (rivalries.some(rivalry => rivalry.kind === "shared_crush")) addTie("rivals", "Romantic Rival");
             if (grievance) addTie(visibleEnmity ? "enemies" : "all", visibleEnmity ? "Enemy" : "Grudge");
-            if (cat.mentorId === other.id) ties.push("Mentor");
-            if (other.mentorId === cat.id) ties.push("Apprentice");
-            const denSuspicion = state.playerCatId === cat.id ? DeathberryIncidents.suspicion(cat, other) : 0;
-            if (denSuspicion) ties.push(`Medicine den suspicion ${denSuspicion}/5`);
+            if ((cat.mentorId ?? cat.formerMentorId) === other.id) ties.push("Mentor");
+            if ((other.mentorId ?? other.formerMentorId) === cat.id) ties.push("Apprentice");
+            if (cat.id === state.playerCatId && other.alive && other.rank === "Leader") {
+                ties.push(`Respect for leader ${Leadership.respectToward(cat, other)}/100`);
+            }
+            const denSuspicion = state.playerCatId === cat.id ? ClanIncidents.suspicion(cat, other) : 0;
+            if (denSuspicion) ties.push(`Medicine cat's den suspicion ${denSuspicion}/5`);
+            if (other.rank === "Prisoner") {
+                ties.push(`Under watch · Suspicion ${ClanIncidents.patrolSuspicion(cat, other)}/5`);
+            }
             const priority = ties.length ? 1 : 0;
 
             if (crush) addTie("romance", "Crush");
@@ -2029,7 +2453,7 @@
 
             if (!other.alive && !categories.has("family") && !ties.length) continue;
             if (!ties.length && bond === 0 && feeling === "neutral" && (trust === null || trust === 50)) continue;
-            if (profileView.filter !== "all" && !categories.has(profileView.filter)) continue;
+            if (filter !== "all" && !categories.has(filter)) continue;
             const description = describeRelationship(cat, other, bond, feeling, {
                 mate, bestFriend, rivalries, grievance, crush, knownAdmirer
             });
@@ -2039,28 +2463,38 @@
         cards.sort((a, b) => b.priority - a.priority ||
             Math.abs(b.bond) - Math.abs(a.bond) || a.other.name.localeCompare(b.other.name));
 
+        return cards;
+    }
+
+    function profileRelationshipsHtml(cat) {
+        const filters = ["All", "Family", "Friends", "Romance", "Rivals", "Enemies"];
+        const cards = profileRelationshipCards(cat, profileView.filter);
         return `<div class="profile-controls" role="group" aria-label="Filter relationships">
             ${filters.map(label => profileControl("filter", label.toLowerCase(), label, profileView.filter)).join("")}
         </div>
         <div class="profile-card-list">
             ${cards.map(({ other, bond, trust, description, ties }) => `
-                <article class="profile-card">
-                    <h4>${escapeHtml(other.name)}${other.alive ? "" : " <small>· Deceased</small>"}</h4>
-                    ${ties.length ? `<div class="tag-row">${ties.map(tie => `<span class="tag">${escapeHtml(tie)}</span>`).join("")}</div>` : ""}
+                <article class="profile-card profile-relationship">
+                    <div class="profile-relationship-heading">
+                        ${profilePortraitHtml(other)}
+                        <div class="profile-relationship-name">
+                            <h4>${escapeHtml(other.name)}${other.alive ? "" : " <small>· Deceased</small>"}</h4>
+                            ${ties.length ? `<div class="tag-row">${ties.map(tie => `<span class="tag">${escapeHtml(tie)}</span>`).join("")}</div>` : ""}
+                        </div>
+                        <dl class="profile-relationship-scores">
+                            <div><dt>Bond</dt><dd>${signedBond(bond)}</dd></div>
+                            ${trust === null ? "" : `<div><dt>Trust</dt><dd>${trust}/100</dd></div>`}
+                        </dl>
+                    </div>
                     <p>${escapeHtml(description)}</p>
-                    <p class="muted">${escapeHtml(cat.name)}’s bond · ${bond > 0 ? "+" : ""}${bond}</p>
-                    ${trust === null ? "" : `<p class="muted">Trust in ${escapeHtml(other.name)} · ${trust}/100</p>`}
                     <button type="button" class="button small" data-profile-shared="${escapeHtml(other.id)}"
-                        aria-label="View shared memories with ${escapeHtml(other.name)}">View shared memories</button>
+                        aria-label="View shared memories with ${escapeHtml(other.name)}">View shared memories →</button>
                 </article>`).join("") || '<p class="muted">No relationships in this view yet.</p>'}
         </div>`;
     }
 
-    function profileMemoriesHtml(cat) {
-        const historyCats = clanHistoryCats();
-        const shared = historyCats.find(other => other.id === profileView.shared);
-        const catsById = new Map(historyCats.map(other => [other.id, other]));
-        const memories = (cat.memories ?? []).filter(memory => {
+    function visibleProfileMemories(cat, shared, catsById = new Map(clanHistoryCats().map(other => [other.id, other]))) {
+        return (cat.memories ?? []).filter(memory => {
             if (shared && !memory.participants?.includes(shared.id)) return false;
             if (memory.event !== "developed_crush" && memory.privateOwnerId &&
                 memory.privateOwnerId !== state.playerCatId) return false;
@@ -2071,12 +2505,22 @@
             const target = catsById.get(memory.participants?.[0]);
             return ownerId === cat.id && (!target || target.id !== state.playerCatId || knowsAdmirer(target, cat.id));
         }).reverse().sort((a, b) => (b.day ?? 0) - (a.day ?? 0));
+    }
 
-        function timeline(entries) {
-            return `<ol class="profile-card-list memory-timeline">${entries.map(memory => {
-                const title = memory.event === "starclan_dream" ? "StarClan dream"
-                    : memory.event === "deathberry_nightmare" ? "Nightmare"
-                    : prettyTrait((memory.event || "Memory").replaceAll("_", " "));
+    function profileMemoryTitle(memory) {
+        if (memory.event === "starclan_dream") return "StarClan dream";
+        if (["deathberry_nightmare", "patrol_conflict_nightmare"].includes(memory.event)) return "Nightmare";
+        return prettyTrait((memory.event || "Memory").replaceAll("_", " "));
+    }
+
+    function profileMemoriesHtml(cat) {
+        const catsById = new Map(clanHistoryCats().map(other => [other.id, other]));
+        for (const exile of state.exiledCats) catsById.set(exile.cat.id, exile.cat);
+        const shared = catsById.get(profileView.shared);
+        const memories = visibleProfileMemories(cat, shared, catsById);
+
+        function timeline(entries, defining = false) {
+            return `<ol class="profile-card-list memory-timeline${defining ? " memory-timeline-defining" : ""}">${entries.map(memory => {
                 const participants = (memory.participants ?? [])
                     .map(id => catsById.get(id)?.name)
                     .filter(Boolean);
@@ -2086,7 +2530,7 @@
                     : memory.event === "clan_fight" && !memory.fightOpeningRecorded ? "Cause unknown." : "";
                 return `<li class="profile-card">
                     ${memory.day == null ? "" : `<div class="muted">Day ${escapeHtml(memory.day)}</div>`}
-                    <h4>${escapeHtml(title)}</h4>
+                    <h4>${escapeHtml(profileMemoryTitle(memory))}</h4>
                     ${description ? `<p>${escapeHtml(description)}</p>` : ""}
                     ${fightContext ? `<p>${escapeHtml(fightContext)}</p>` : ""}
                     ${participants.length ? `<p class="muted">With ${escapeHtml(participants.join(", "))}</p>` : ""}
@@ -2100,12 +2544,13 @@
             return importance < 4 && (importance >= 3 || profileView.showAll);
         });
         return `
-            ${shared ? `<div class="profile-controls">
+            ${shared ? `<div class="profile-controls profile-shared-memory">
+                ${profilePortraitHtml(shared)}
                 <strong>With ${escapeHtml(shared.name)}</strong>
                 <button type="button" class="button small" data-profile-shared="">Clear filter</button>
             </div>` : ""}
             ${defining.length ? `<section class="profile-section">
-                <h4>Defining memories</h4>${timeline(defining)}
+                <h4>Defining memories</h4>${timeline(defining, true)}
             </section>` : ""}
             <section class="profile-section">
                 <div class="profile-controls memory-heading">
@@ -2474,6 +2919,7 @@
         }
 
         updateBreedingPreview();
+        renderFamilyPlanning();
         renderAdoptions(cats);
 
         const pregnancyNotes = cats.filter(cat => cat.pregnancy).map(cat =>
@@ -2507,6 +2953,70 @@
             ).join("")
             : `<p class="empty-state">No births or adoptions yet.</p>`;
         $("familyNotes").innerHTML = pregnancyNotes + birthNotes;
+    }
+
+    function availableFertilityHealer(cat) {
+        if (!ClanAdoptions.canParent(cat)) return null;
+        const healers = livingCats().filter(healer => healer.rank === "Medicine Cat" &&
+            !healer.quarantined && healer.health >= 35 && healer.energy >= 20);
+        return healers.find(healer => healer !== cat) ?? healers.find(healer => healer === cat);
+    }
+
+    function fertilityFindingText(finding) {
+        return finding === "infertile" ? "You cannot conceive biological kits. Adoption remains an option."
+            : "No fertility barrier was found. Conception can still take time.";
+    }
+
+    function renderFamilyPlanning() {
+        const panel = $("familyPlanning");
+        const cat = playerCat();
+        if (!cat || cat.age < 12 || ["Kit", "Apprentice"].includes(cat.rank)) {
+            panel.replaceChildren();
+            return;
+        }
+        const finding = FamilyPlanning.knownFinding(cat, cat);
+        const healer = availableFertilityHealer(cat);
+        const mates = livingCats().filter(mate => ClanAdoptions.areMates(cat, mate) &&
+            !mate.quarantined && Relationships.trustToward(cat, mate) >= 50 &&
+            !FamilyPlanning.knownFinding(cat, mate));
+        panel.innerHTML = `<h4>Private family planning</h4>
+            ${finding ? `<p>${fertilityFindingText(finding)}</p>` :
+                `<p>${cat.unsuccessfulConceptions >= 2
+                    ? "After several attempts, you can ask a medicine cat about fertility."
+                    : "You can discuss fertility privately with a medicine cat."}</p>
+                 <button type="button" class="button small" data-family-planning="assess"${healer ? "" : " disabled"}>
+                    ${healer === cat ? "Check fertility privately" : "Ask for an assessment"}
+                 </button>
+                 ${healer ? "" : '<p class="family-assessment-notice">No medicine cat is available for a private assessment.</p>'}`}
+            ${finding && !cat.quarantined ? mates.map(mate =>
+                `<button type="button" class="button small" data-family-planning="disclose" data-mate="${escapeHtml(mate.id)}">
+                    Share finding with ${escapeHtml(mate.name)}
+                </button>`).join("") : ""}
+            <p><label for="familyPreference">Plans for kits</label>
+            <select id="familyPreference">
+                <option value=""${!cat.familyPreference ? " selected" : ""}>Undecided</option>
+                <option value="want_kits"${cat.familyPreference === "want_kits" ? " selected" : ""}>Hope to raise kits</option>
+                <option value="no_kits"${cat.familyPreference === "no_kits" ? " selected" : ""}>Prefer not to raise kits</option>
+            </select></p>`;
+    }
+
+    function handleFamilyPlanning(action, mateId) {
+        const cat = playerCat();
+        if (!ClanAdoptions.canParent(cat) || !$("questCard").hidden) return;
+        let message;
+        if (action === "assess" && !FamilyPlanning.knownFinding(cat, cat)) {
+            const healer = availableFertilityHealer(cat);
+            if (!healer) return;
+            message = fertilityFindingText(FamilyPlanning.assess(cat, healer));
+        } else if (action === "disclose") {
+            const mate = getCat(mateId);
+            if (!mate || mate.quarantined || !FamilyPlanning.disclose(cat, mate)) return;
+            message = `You shared your fertility finding privately with ${mate.name}.`;
+        }
+        if (!message) return;
+        saveGame(false);
+        render();
+        showNotice(message);
     }
 
     function renderAdoptions(cats) {
@@ -2549,6 +3059,7 @@
         kit.adoptedDay = state.day;
         delete kit.adoptionTalks;
         for (const cat of parents) {
+            delete cat.familyGoalDay;
             Relationships.setRelationship(cat, kit, Math.max(35, relationship(cat, kit)), Math.max(35, relationship(kit, cat)));
         }
         for (const sibling of livingCats().filter(cat => cat !== kit && cat.parents?.some(id => kit.parents.includes(id)))) {
@@ -2591,7 +3102,7 @@
             if (choice.id === "ask") {
                 const cats = livingCats();
                 const scarce = state.prey < expectedMeals(cats);
-                if (chance(ClanAdoptions.willingness(mate, adopter, kit, cats, scarce))) {
+                if (mate.familyPreference !== "no_kits" && chance(ClanAdoptions.willingness(mate, adopter, kit, cats, scarce))) {
                     const result = adoptKit(kit, [adopter, mate]);
                     if (result) showNotice(`${mate.name} agreed. ${result}`);
                 } else {
@@ -2614,14 +3125,16 @@
         const kits = cats.filter(ClanAdoptions.canBeAdopted);
         if (!kits.length || !chance(.24)) return;
         const kit = pick(kits);
-        const adults = cats.filter(cat => cat.id !== state.playerCatId && ClanAdoptions.canParent(cat));
+        const adults = cats.filter(cat => cat.id !== state.playerCatId && cat.familyPreference !== "no_kits" &&
+            ClanAdoptions.canParent(cat));
         const scarce = state.prey < expectedMeals(cats);
         const willing = (cat, mate) => chance(ClanAdoptions.willingness(cat, mate, kit, cats, scarce));
         const pairs = adults.flatMap((cat, index) => adults.slice(index + 1)
             .filter(mate => ClanAdoptions.areMates(cat, mate) && ClanAdoptions.readyToDiscuss(kit, cat, mate, state.day))
             .map(mate => [cat, mate]));
         if (pairs.length) {
-            const [a, b] = pick(pairs);
+            const interested = pairs.filter(pair => pair.every(cat => cat.familyGoalDay != null));
+            const [a, b] = pick(interested.length ? interested : pairs);
             if (willing(a, b) && willing(b, a)) {
                 adoptKit(kit, [a, b]);
                 return;
@@ -2649,6 +3162,8 @@
             return;
         }
 
+        const knownBarrier = FamilyPlanning.knownBarrier(a, b, playerCat());
+        if (knownBarrier) $("breedBtn").disabled = true;
         const fertilityChance = Math.round(a.fertility * b.fertility / 100);
 
         $("breedingPreview").innerHTML = `
@@ -2658,7 +3173,8 @@
       <div class="gene-line"><span>Chocolate base (b/b)</span><span>${expectedRecessive(a, b, "B", "b")} chance</span></div>
       <div class="gene-line"><span>Dilution (d/d)</span><span>${expectedRecessive(a, b, "D", "d")} chance</span></div>
       <div class="gene-line"><span>High white (S/S)</span><span>${expectedRecessive(a, b, "S", "S")} chance</span></div>
-      <p class="fine-print">${escapeHtml(eligibility.reason || `Chance of pregnancy per attempt: ${fertilityChance}%.`)}</p>`;
+      <p class="fine-print">${escapeHtml(eligibility.reason || (knownBarrier ? "A known fertility finding prevents this pairing from conceiving." :
+            `Estimated chance of pregnancy per attempt: ${fertilityChance}%.`))}</p>`;
     }
 
     function areCloseRelatives(a, b) {
@@ -2672,6 +3188,7 @@
         if (!a || !b || !a.alive || !b.alive || a.id === b.id || a.age < 12 || b.age < 12) {
             return { allowed: false, reason: "Choose two different living adults who are at least 12 moons old." };
         }
+        if (a.rank === "Prisoner" || b.rank === "Prisoner") return { allowed: false, reason: "A cat confined to camp cannot try for a litter." };
         if (a.sex === b.sex) {
             return { allowed: false, reason: "A litter requires one male and one female parent." };
         }
@@ -2713,7 +3230,10 @@
     }
 
     function breedLitter() {
-        const result = attemptLitter(getCat($("parentA").value), getCat($("parentB").value));
+        const a = getCat($("parentA").value);
+        const b = getCat($("parentB").value);
+        if (FamilyPlanning.knownBarrier(a, b, playerCat())) return;
+        const result = attemptLitter(a, b);
         showNotice(result.message);
         render();
     }
@@ -2724,13 +3244,16 @@
 
         a.lastBreedingAttemptDay = state.day;
         b.lastBreedingAttemptDay = state.day;
-        if (!chance(a.fertility * b.fertility / 10000)) {
+        if (!FamilyPlanning.canConceive(a, b, chance)) {
+            for (const cat of [a, b]) cat.unsuccessfulConceptions = Math.min(2, (cat.unsuccessfulConceptions ?? 0) + 1);
             const message = `${a.name} and ${b.name} tried for kits without a pregnancy. They can try again in ${FAMILY_RULES.attemptCooldown} days.`;
             logEvent("family", message);
             saveGame(false);
             return { message };
         }
 
+        delete a.unsuccessfulConceptions;
+        delete b.unsuccessfulConceptions;
         if (!a.relationships.mates.includes(b.id)) {
             a.relationships.mates.push(b.id);
         }
@@ -2756,8 +3279,8 @@
     }
 
     function queenDutyCats(cats) {
-        const parentsOfYoungKits = new Set(cats.filter(cat => cat.age < 6).flatMap(cat => cat.parents ?? []));
-        return new Set(cats.filter(cat => cat.pregnancy || (cat.sex === "female" && parentsOfYoungKits.has(cat.id))));
+        const nursingIds = new Set(cats.filter(cat => cat.age < 6).map(kit => kit.nursingParentId).filter(Boolean));
+        return new Set(cats.filter(cat => cat.pregnancy || nursingIds.has(cat.id)));
     }
 
     function updateQueenRanks() {
@@ -2768,6 +3291,7 @@
             if (cat.rank === "Warrior" && needsQueenRank) cat.rank = "Queen";
             else if (cat.rank === "Queen" && !needsQueenRank) cat.rank = "Warrior";
         }
+        updateNurseryMentorships(cats, queens);
     }
 
     function stillbirthRisk(health, season) {
@@ -2809,23 +3333,14 @@
                 rightEyeColor,
                 parents: [mother.id, otherParent.id],
                 bornDay: state.day,
-                skills: {
-                    hunting: 1,
-                    fighting: 1,
-                    stealth: 1,
-                    healing: 0,
-                    swimming: 0,
-                    agility: 1,
-                    stamina: 1,
-                    curiosity: rand(1, 3),
-                    intuition: rand(1, 3)
-                },
+                skills: kitSkills(),
                 energy: 100,
                 hunger: 5,
                 health: 100
             });
 
             kitten.notes.push(`Born to ${mother.name} and ${otherParent.name} in ${seasonName()}.`);
+            kitten.nursingParentId = mother.id;
 
             state.cats.push(kitten);
             kits.push(kitten);
@@ -2850,6 +3365,7 @@
         logEvent("birth", description);
 
         for (const [parent, otherId] of [[mother, otherParent.id], [livingOtherParent, mother.id]]) {
+            if (parent && kits.length) delete parent.familyGoalDay;
             rememberEvent(parent, kits.length ? "litter_arrived" : "litter_loss", {
                 importance: 4,
                 participants: [otherId, ...kits.map(kit => kit.id)],
@@ -2859,7 +3375,14 @@
     }
 
     function updateFamilies() {
-        runNpcAdoptions(livingCats());
+        const cats = livingCats();
+        for (const cat of cats) {
+            if (cat.id === state.playerCatId || (cat.unsuccessfulConceptions ?? 0) < 2 ||
+                FamilyPlanning.knownFinding(cat, cat)) continue;
+            const healer = availableFertilityHealer(cat);
+            if (healer) FamilyPlanning.assess(cat, healer);
+        }
+        runNpcAdoptions(cats);
         const processedPairs = new Set();
         for (const cat of livingCats()) {
             for (const mateId of cat.relationships.mates) {
@@ -2868,7 +3391,19 @@
                 const key = [cat.id, mate.id].sort().join(":");
                 if (processedPairs.has(key)) continue;
                 processedPairs.add(key);
-                if (canHaveLitter(cat, mate).allowed && chance(FAMILY_RULES.dailyNpcChance)) {
+                if (cat.familyPreference === "no_kits" || mate.familyPreference === "no_kits") continue;
+                if (cat.sex === mate.sex && ClanAdoptions.areMates(cat, mate) &&
+                    [cat, mate].every(parent => ClanAdoptions.canParent(parent) &&
+                        (parent.familyPreference === "want_kits" || ["gentle", "helpful", "patient"].includes(parent.personality))) &&
+                    relationship(cat, mate) >= 55 && relationship(mate, cat) >= 55 &&
+                    !cats.some(kit => kit.age < 6 && kit.parents?.some(id => id === cat.id || id === mate.id))) {
+                    cat.familyGoalDay ??= state.day;
+                    mate.familyGoalDay ??= state.day;
+                }
+                if (canHaveLitter(cat, mate).allowed && !FamilyPlanning.knownBarrier(cat, mate, cat) &&
+                    !FamilyPlanning.knownBarrier(cat, mate, mate) && chance(FAMILY_RULES.dailyNpcChance)) {
+                    cat.familyGoalDay ??= state.day;
+                    mate.familyGoalDay ??= state.day;
                     attemptLitter(cat, mate);
                 }
             }
@@ -2932,7 +3467,6 @@
     }
 
     function renderTerritory() {
-        renderMedicineDen();
         $("weatherSummary").textContent = ClanWeather.status(state);
         const spell = state.weather?.spell;
         const forecast = spell?.startsDay > state.day;
@@ -2940,7 +3474,8 @@
         $("weatherHeading").textContent = forecast ? "Weather forecast" : "Current weather";
         $("weatherBriefing").dataset.tone = ["thunderstorm", "rain", "snow"].includes(weather) ? "alert" : "calm";
 
-        const patients = [...new Set(CatConditions.patientsNeedingTreatment(livingCats(), state.day).map(item => item.cat))];
+        const patients = [...new Set(CatConditions.patientsNeedingTreatment(livingCats(), state.day)
+            .filter(patient => !patient.optionalRemedy).map(patient => patient.cat))];
         const urgent = patients.filter(cat => cat.hunger > 75 &&
             (cat.rank === "Medicine Cat" || (cat.age >= 6 && CatConditions.skill(cat, "hunting") >= 4)));
         const meals = expectedMeals();
@@ -2951,6 +3486,7 @@
             (shortage ? ` · ${shortage} ${shortage === 1 ? "portion" : "portions"} short` : "");
         $("readinessTreatment").hidden = !patients.length;
         $("readinessTreatment").textContent = `${patients.length} need treatment · ${ClanHerbs.total(state.herbInventory)} supplies in storage`;
+        $("openMedicineDen").hidden = !patients.length;
         $("readinessUrgent").hidden = !urgent.length;
         $("readinessUrgent").textContent = urgent.length
             ? `Feed and treat ${new Intl.ListFormat("en").format(urgent.map(cat => cat.name))} first.` : "";
@@ -2958,7 +3494,7 @@
         $("campRestBtn").textContent = restQueued ? "Resume patrols tomorrow" : "Keep patrols in camp tomorrow";
         $("campRestBtn").disabled = !restQueued && !canPlanCampRest();
         const hunter = shortHuntCandidate();
-        const candidates = livingCats().filter(canPatrol);
+        const candidates = livingCats();
         const player = playerCat();
         $("territoryGrid").innerHTML = (hunter ? `
             <div class="location-card">
@@ -2972,7 +3508,7 @@
             </div>` : "") + LOCATIONS.map(loc => {
             const effects = ClanWeather.patrolEffects(state, seasonName(), loc);
             const { patrol, patrolHealer } = planManualPatrol(loc, candidates, player);
-            const plan = ClanPatrols.plan(loc, patrol, effects, patrolHealer);
+            const plan = ClanPatrols.plan(loc, patrol, effects, patrolHealer, canPatrol);
             const roles = plan
                 ? `${escapeHtml(plan.goal.lead.name)} (${plan.goal.name}) · ${escapeHtml(plan.safety.lead.name)} (${plan.guide.toLowerCase()}, ${plan.safety.name})`
                 : "No patrols available";
@@ -3001,6 +3537,7 @@
         <p>${loc.desc}</p>
         <span class="location-difficulty">${loc.difficulty} patrol</span>
         <p>${roles}</p>
+        ${plan?.approaches.map(approach => `<p>${escapeHtml(approach)}</p>`).join("") ?? ""}
         ${forecast ? `<p class="muted">${forecast}</p>` : ""}
         ${herbs || wildfire || routeEffects.length ? `
             <span class="location-details">
@@ -3020,6 +3557,8 @@
         $("individualModeText").textContent = c
             ? `You are seeing the world through ${c.name}'s eyes (${rankLabel(c)}). ` +
                 (c.pregnancy ? `${c.name} stays in camp during patrols while expecting kits.`
+                    : CatConditions.duty(c, state.day) === "rest" ? `${c.name} needs rest before taking patrols or practice.`
+                    : CatConditions.duty(c, state.day) === "light" ? `${c.name} can practice in camp or accompany a patrol on a clear Pinewood route.`
                     : `Personal actions affect ${CatPronouns.get(c).possessive} skills, energy, wellbeing, and relationships.`)
             : "Choose a living cat in the Clan tab.";
     }
@@ -3029,7 +3568,7 @@
     }
 
     function hasGreencough(cat) {
-        return cat.conditions?.some(condition => condition.id === "greencough" && condition.stageDay <= state.day);
+        return CatConditions.isContagious(cat, state.day);
     }
 
     function medicineApprentice(healer) {
@@ -3060,7 +3599,7 @@
     function medicineApprenticeCandidates(allowTransfers = false) {
         const hasSlot = hasMedicineApprenticeSlot();
         return livingCats().filter(cat => {
-            if (cat.rank !== "Apprentice" || cat.quarantined ||
+            if (cat.rank !== "Apprentice" || cat.quarantined || (!allowTransfers && cat.nurseryMentorship) ||
                 cat.warriorExam?.promoteDay || cat.medicineExam?.promoteDay) return false;
             const mentor = getCat(cat.mentorId);
             return cat.medicineTrack ? mentor?.rank !== "Medicine Cat" : hasSlot && (allowTransfers || !mentor);
@@ -3069,13 +3608,16 @@
 
     function canChooseMedicineApprentice(healer) {
         return healer?.rank === "Medicine Cat" && !healer.quarantined && healer.health >= 35 &&
+            !queenDutyCats(livingCats()).has(healer) &&
             !medicineApprentice(healer) && !reservedMedicineKit(healer);
     }
 
     function assignMedicineApprentice(healer, apprentice, announce = true) {
         apprentice.mentorId = healer.id;
+        delete apprentice.nurseryMentorship;
         Relationships.refreshRivalries(livingCats(), clanHistoryCats(), state.day);
         apprentice.medicineTrack = true;
+        delete apprentice.examPracticeGoal;
         const message = `${healer.name} chose ${apprentice.name} as ${CatPronouns.get(healer).possessive} medicine cat apprentice.`;
         if (announce) logEvent("training", message);
         return message;
@@ -3114,151 +3656,409 @@
         }
         if (healer.skills.healing >= 10) healer.diagnosisExperience = 0;
         const findings = CatConditions.describe(patient, state.day).join("; ");
-        const message = `${healer.name} examined ${patient.name}. ${findings || "No active injury or illness found"}.`;
+        const setup = SensoryAccess.medicineSetup(healer, patient);
+        const message = [setup, `${healer.name} examined ${patient.name}. ${findings || "No active injury or illness found"}.`]
+            .filter(Boolean).join(" ");
         if (logDiagnosis && newFindings.length) logEvent("diagnosis", message);
         return message;
     }
 
-    function treatPatient(healer, patient, herb) {
-        if (!patient || healer.lastTreatmentDay === state.day) return;
-        if (!herb || herb.lethal) return "Choose a remedy from the medicine den first.";
-        const stock = ClanHerbs.count(state.herbInventory, herb);
-        const cost = patient.herbCost;
-        if (stock < cost) {
-            return `Treatment needs ${cost} × ${herb.name}. Only ${stock} in storage.`;
+    function treatPatient(healer, patient, herb = null) {
+        if (!patient || !CatConditions.careActionsLeft(healer, state.day)) return;
+        if (herb && (herb.lethal || !patient.canUseHerb)) return;
+        const { cat, condition, herbCost } = patient;
+        if (herb && ClanHerbs.count(state.herbInventory, herb) < herbCost) {
+            return `No ${herb.name.toLowerCase()} left in storage.`;
         }
-        state.herbInventory[herb.id] -= cost;
-        healer.lastTreatmentDay = state.day;
+
+        diagnosePatient(healer, cat, false);
+        const appropriate = !herb || herb.treats.includes(condition.id);
         let outcome;
-        if (!herb.treats.includes(patient.condition.id)) {
-            const condition = patient.condition;
+        if (appropriate) {
+            outcome = CatConditions.treat(healer, patient, state.day, !!herb);
+            if (!outcome) return;
+        } else {
+            if (!CatConditions.spendCareAction(healer, state.day)) return;
             condition.lastTreatmentAttemptDay = state.day;
-            const delay = Math.min(2, 4 - (condition.treatmentDelay ?? 0));
+            const delay = Math.min(2, Math.max(0, 4 - (condition.treatmentDelay ?? 0)));
             condition.treatmentDelay = (condition.treatmentDelay ?? 0) + delay;
             if (Number.isFinite(condition.naturalRecoveryDay)) condition.naturalRecoveryDay += delay;
+            if (Number.isFinite(condition.recoveryDay)) condition.recoveryDay += delay;
             outcome = delay
-                ? `${herb.name} did not help ${patient.cat.name}. Recovery was delayed.`
-                : `${herb.name} did not help ${patient.cat.name}.`;
-        } else {
-            outcome = CatConditions.treat(healer, patient, state.day);
+                ? `${herb.name} did not help ${cat.name}. Recovery was delayed.`
+                : `${herb.name} did not help ${cat.name}.`;
         }
-        const message = `${outcome} Used ${cost} × ${herb.name}.`;
-        const review = herb.treats.includes(patient.condition.id) ? DeathberryIncidents.noteCare(healer, patient.cat) : "";
+        if (herb) state.herbInventory[herb.id] -= herbCost;
+        const storage = herb && ["partial", "absent"].includes(healer.senses?.vision)
+            ? `${healer.name} identified the remedy by scent and touch in the fixed herb compartments. ` : "";
+        const supply = herb ? ` Used ${herbCost}x ${herb.name}.` : "";
+        const message = `${storage}${outcome}${supply}`;
+        const review = appropriate ? ClanIncidents.noteCare(healer, cat) : "";
         const report = review ? `${message} ${review}` : message;
-        logEvent("treatment", report);
+        logEvent("treatment", report, { patientId: cat.id, patientName: cat.name, step: "treatment" });
         return report;
     }
 
     function setQuarantine(patient, isolated) {
         patient.quarantined = isolated;
-        const message = isolated ? `${patient.name} is resting in the medicine den.` :
-            `${patient.name} left the medicine den.`;
+        const message = isolated ? `${patient.name} is resting in the medicine cat's den.` :
+            `${patient.name} left the medicine cat's den.`;
+        logEvent("condition", message, isolated ? { patientId: patient.id, patientName: patient.name, step: "admission" } : undefined);
+        return message;
+    }
+
+    function triagePatient(healer, cats, otherHealers = []) {
+        const queue = CatConditions.patientsNeedingTreatment(cats, state.day).filter(patient => !patient.optionalRemedy);
+        const first = queue[0];
+        if (!first || !otherHealers.some(other => CatConditions.careActionsLeft(other, state.day))) return first;
+        return queue.find(patient => patient.urgency === first.urgency &&
+            !ClanIncidents.prefersOtherHealer(patient.cat, healer)) ?? first;
+    }
+
+    function followTriage(healer, patient) {
+        if (!patient) return;
+        const herb = patient.dosesNeeded ? ClanHerbs.affordable(state.herbInventory, patient) : null;
+        return treatPatient(healer, patient, herb);
+    }
+
+    function renderPatientCare(healer, patient) {
+        const { cat, condition, optionalRemedy, canUseHerb, urgency, deadline, atRisk, dosesNeeded, dosesGiven } = patient;
+        const known = condition.diagnosedSeverity === condition.severity && condition.diagnosedStageDay === condition.stageDay;
+        const available = canProvideCare(healer, cat) && CatConditions.careActionsLeft(healer, state.day) > 0;
+        const remedies = ClanHerbs.remedies(patient);
+        const stocked = ClanHerbs.affordable(state.herbInventory, patient);
+        const supplies = ClanHerbs.medicinal.filter(herb => ClanHerbs.count(state.herbInventory, herb) > 0);
+        const id = escapeHtml(`herb-${cat.id}-${condition.id}`);
+        const careButton = (action, label) => medicineButton(action, label, cat, !available, condition.id);
+        const guidance = [
+            known && !optionalRemedy && deadline >= state.day && Number.isFinite(deadline) ? `Splint by Day ${deadline}.` : "",
+            known && dosesNeeded
+                ? `${dosesGiven}/${dosesNeeded} doses given. ${dosesGiven ? "Next" : "First"} dose due today.` : "",
+            known && dosesNeeded && !stocked ? "Remedy out of stock. Basic care can buy time." : "",
+            known && atRisk ? "May worsen without care today." : "",
+            known && optionalRemedy ? "Recovering. A remedy may shorten recovery." : ""
+        ].filter(Boolean).join(" ");
+        return `<div class="medicine-treatment"${urgency >= 3 ? ' data-tone="alert"' : ""}>
+            <div class="medicine-card-heading">
+                <strong>${known ? escapeHtml(patient.name) : "Undiagnosed condition"}</strong>
+                ${urgency >= 3 ? '<span class="tag medicine-urgent">Urgent</span>' : ""}
+            </div>
+            ${guidance ? `<p class="muted">${escapeHtml(guidance)}</p>` : ""}
+            <div class="action-row medicine-treatment-actions">
+                ${optionalRemedy ? "" : careButton("basic-care", known && condition.id === "brokenLeg" ? "Splint leg" : "Basic care")}
+                ${known && canUseHerb && supplies.length ? `
+                    <div class="medicine-remedy">
+                        <label for="${id}">Remedy (1 unit)</label>
+                        <select class="wide-select" id="${id}"${available ? "" : " disabled"}>
+                            <option value="">Choose a supply</option>
+                            ${supplies.map(herb => `<option value="${herb.id}">
+                                ${escapeHtml(herb.name)} (${ClanHerbs.count(state.herbInventory, herb)})${remedies.includes(herb) ? " · suitable" : ""}
+                            </option>`).join("")}
+                        </select>
+                    </div>
+                    ${careButton("treat", dosesNeeded ? "Give dose" : "Use remedy")}` : ""}
+            </div>
+        </div>`;
+    }
+
+    function canProvideCare(healer, cat) {
+        return healer.health >= 35 && healer.energy >= 20 &&
+            (healer === cat || CatConditions.duty(healer, state.day) !== "rest");
+    }
+
+    function renderTabAlert(id, count, label) {
+        const alert = $(id);
+        alert.hidden = !count;
+        alert.textContent = count || "";
+        alert.parentElement.setAttribute("aria-label", label);
+    }
+
+    function renderCampAlert(player) {
+        let ceremonies = 0;
+        let cases = 0;
+        if (player && player === currentLeader() && !state.clanExtinct) {
+            const { kits, graduates } = leaderCeremonyCandidates();
+            ceremonies = kits.length + graduates.length;
+            cases = pendingDisciplineCases(player).length;
+        }
+        const label = ["Camp"];
+        if (ceremonies) label.push(`${ceremonies} ${ceremonies === 1 ? "ceremony ready" : "ceremonies ready"}`);
+        if (cases) label.push(`${cases} ${cases === 1 ? "discipline case" : "discipline cases"} to hear`);
+        renderTabAlert("campAlert", ceremonies + cases, label.join(", "));
+    }
+
+    function renderMedicineAlert() {
+        const count = new Set(CatConditions.patientsNeedingTreatment(livingCats(), state.day)
+            .filter(patient => !patient.optionalRemedy && (patient.urgency >= 3 || patient.dosesNeeded))
+            .map(patient => patient.cat)).size;
+        renderTabAlert("medicineAlert", count, count
+            ? `Medicine Den, ${count} ${count === 1 ? "patient needs" : "patients need"} attention` : "Medicine Den");
+    }
+
+    function dutyDescription(cat) {
+        const duty = CatConditions.duty(cat, state.day);
+        if (cat.quarantined) return "In quarantine";
+        if (duty === "rest") return "Rest in camp";
+        if (duty === "light") return "Light duty";
+        return "Regular activity";
+    }
+
+    function patientStatus(cat) {
+        const findings = CatConditions.describe(cat, state.day, true);
+        if (findings.length) return findings.join(" · ");
+        return needsIsolation(cat) ? "Unwell" : "No active illness or injury";
+    }
+
+    function medicineButton(action, label, cat, disabled = false, conditionId = "") {
+        return `<button type="button" class="button primary" data-medicine-action="${action}"
+            data-patient="${escapeHtml(cat.id)}" data-condition="${conditionId}"${disabled ? " disabled" : ""}>${escapeHtml(label)}</button>`;
+    }
+
+    function supervisingHealer(apprentice) {
+        if (apprentice.rank !== "Apprentice" || !apprentice.medicineTrack ||
+            !canProvideCare(apprentice) || apprentice.lastSupervisedCareDay === state.day) return null;
+        const mentor = getCat(apprentice.mentorId);
+        return mentor?.rank === "Medicine Cat" && canProvideCare(mentor, apprentice) ? mentor : null;
+    }
+
+    function acceptsSupervisedCare(patient) {
+        return patient.condition.severity === "mild" && !patient.optionalRemedy &&
+            !patient.dosesNeeded && !patient.cat.quarantined && !hasGreencough(patient.cat);
+    }
+
+    function giveSupervisedCare(apprentice, patient, mentor) {
+        if (!patient || !mentor || !acceptsSupervisedCare(patient)) return;
+        const treatment = treatPatient(apprentice, patient);
+        if (!treatment) return;
+        apprentice.lastSupervisedCareDay = state.day;
+        return `${mentor.name} supervised. ${treatment}`;
+    }
+
+    function canVisitPatient(visitor, patient) {
+        return visitor !== patient && visitor.age >= 6 && visitor.rank !== "Prisoner" &&
+            CatConditions.duty(visitor, state.day) !== "rest" && visitor.health > 20 &&
+            visitor.lastDenVisitDay !== state.day && (needsIsolation(patient) || patient.quarantined);
+    }
+
+    function canBringPrey(patient) {
+        return patient.hunger > 35 && state.prey > 0 && patient.lastDenMealDay !== state.day;
+    }
+
+    function visitPatient(visitor, patient, bringPrey) {
+        if (!canVisitPatient(visitor, patient) || (bringPrey && !canBringPrey(patient))) return;
+        visitor.lastDenVisitDay = state.day;
+        const distance = patient.quarantined || hasGreencough(patient);
+        if (bringPrey) {
+            state.prey--;
+            patient.lastDenMealDay = state.day;
+            patient.hunger = Math.max(0, patient.hunger - 30);
+        }
+        if (!distance) CatConditions.recordContact([visitor, patient], "conversation", state.day);
+
+        const activeCase = patient.conditions?.find(condition => condition.stageDay <= state.day);
+        if (activeCase) {
+            const supporters = activeCase.denSupporters ??= [];
+            if (!supporters.includes(visitor.id)) {
+                supporters.push(visitor.id);
+                Relationships.setRelationship(patient, visitor, relationship(patient, visitor) + 5, relationship(visitor, patient));
+            }
+        }
+        const message = bringPrey
+            ? `${visitor.name} brought prey for ${patient.name}${distance ? " and left it at the medicine cat's den entrance" : ""}.`
+            : `${visitor.name} checked in on ${patient.name}${distance ? " from the medicine cat's den entrance" : ""}.`;
         logEvent("condition", message);
         return message;
+    }
+
+    function renderMedicineVisitor(den, viewer, patients, treatment) {
+        const mentor = supervisingHealer(viewer);
+        const apprentice = viewer.rank === "Apprentice" && viewer.medicineTrack;
+        const supervised = mentor ? treatment.filter(patient => acceptsSupervisedCare(patient) &&
+            canProvideCare(viewer, patient.cat)) : [];
+        const otherPatients = patients.filter(cat => cat !== viewer);
+        den.innerHTML = `
+            <section class="briefing-card">
+                <h3 class="briefing-label">Your recovery</h3>
+                <p class="briefing-detail"><strong>${escapeHtml(dutyDescription(viewer))}</strong> · ${escapeHtml(patientStatus(viewer))}</p>
+            </section>
+            <div class="medicine-layout${apprentice ? " medicine-layout--split" : ""}">
+            <section class="panel">
+            <div class="panel-heading"><h3>Clanmates in care</h3></div>
+            <div class="profile-card-list">
+            ${otherPatients.map(cat => {
+                const available = canVisitPatient(viewer, cat);
+                return `<article class="profile-card">
+                    <div class="medicine-card-heading">
+                        <h4>${escapeHtml(cat.name)}</h4>
+                        <span class="tag">${escapeHtml(dutyDescription(cat))}</span>
+                    </div>
+                    <p class="muted">${escapeHtml(patientStatus(cat))}</p>
+                    <div class="action-row">
+                        ${medicineButton("visit", "Check in", cat, !available)}
+                        ${canBringPrey(cat) ? medicineButton("bring-prey", "Bring prey", cat, !available) : ""}
+                    </div>
+                </article>`;
+            }).join("") || "<p class='medicine-empty muted'>No other clanmates need care today.</p>"}
+            </div>
+            </section>
+            ${apprentice ? `<section class="panel">
+                <div class="panel-heading"><h3>Supervised care</h3></div>
+                ${mentor ? `<p>${escapeHtml(mentor.name)} can supervise one basic treatment today.</p>` :
+                    `<p class="medicine-empty muted">${viewer.lastSupervisedCareDay === state.day ?
+                        "You finished supervised care today." : "Supervised care is unavailable right now."}</p>`}
+                <div class="action-row">
+                ${supervised.map(patient => medicineButton("supervised-care", `Basic care for ${patient.cat.name}`,
+                    patient.cat, false, patient.condition.id)).join("") ||
+                    (mentor ? "<p class='medicine-empty muted'>No patients need routine treatment.</p>" : "")}
+                </div>
+            </section>` : ""}
+            </div>
+        `;
     }
 
     function renderMedicineDen() {
         const den = $("medicineDen");
         const healer = playerCat();
-        den.hidden = healer?.rank !== "Medicine Cat";
-        if (den.hidden) {
-            den.replaceChildren();
+        if (!healer) {
+            den.innerHTML = '<p class="panel medicine-empty muted">No living cat is available.</p>';
             return;
         }
 
         const cats = livingCats();
         const treatment = CatConditions.patientsNeedingTreatment(cats, state.day);
-        const patients = cats.filter(cat => needsIsolation(cat) || cat.quarantined);
+        const patients = [...new Set([
+            ...treatment.map(patient => patient.cat),
+            ...cats.filter(cat => needsIsolation(cat) || cat.quarantined)
+        ])];
+        if (healer.rank !== "Medicine Cat") {
+            renderMedicineVisitor(den, healer, patients, treatment);
+            return;
+        }
+
         const apprentice = medicineApprentice(healer);
         const reservedKit = reservedMedicineKit(healer);
-        const unavailable = healer.quarantined || healer.health < 35;
-        const review = DeathberryIncidents.oversight(healer);
+        const unavailable = !canProvideCare(healer);
+        const careLeft = CatConditions.careActionsLeft(healer, state.day);
+        const autoPatient = triagePatient(healer, cats.filter(cat => canProvideCare(healer, cat)));
+        const review = ClanIncidents.oversight(healer);
         const berries = healer.deathberryCache ?? 0;
-        const button = (action, label, cat, disabled = false) =>
-            `<button type="button" class="button primary" data-medicine-action="${action}" data-patient="${escapeHtml(cat.id)}"${disabled ? " disabled" : ""}>${label}</button>`;
+        const button = medicineButton;
         const choices = apprentice || reservedKit ? "" : [
             ...medicineKitCandidates().map(cat => button("reserve-kit", `Reserve ${escapeHtml(cat.name)}`, cat, unavailable)),
             ...medicineApprenticeCandidates(true).map(cat => button("apprentice", `Choose ${escapeHtml(cat.name)}`, cat, unavailable))
         ].join("");
 
         den.innerHTML = `
-            <h2>Medicine Cat Den</h2>
-            <p>Healing: <strong>${healer.skills.healing ?? 0}/10</strong>
-            ${(healer.skills.healing ?? 0) < 10 ? ` · Diagnostic Experience: ${healer.diagnosisExperience ?? 0}/3` : ""}</p>
-            <p>Each medicine cat can gather herbs once per day. <br>Diagnose illnesses and injuries to level up healing skill.</p>
-            <h3>Medicine stores</h3>
-            <ul>
-            ${ClanHerbs.medicinal.map(herb => `<li>${herb.name} · <strong>${ClanHerbs.count(state.herbInventory, herb)}</strong></li>`).join("")}
-            </ul>
-            ${berries ? `<p>Hidden cache: ${berries} deathberr${berries === 1 ? "y" : "ies"}.</p>` : ""}
-            ${review ? `<p>Care is under review until day ${review.supervisionUntil}. Ordinary treatment is available.</p>` : ""}
-            ${DeathberryIncidents.pendingConfession(healer) ? button("deathberry-confession", "Speak to Clan leader", healer) : ""}
-            ${unavailable ? "<p>Rest until you can care for other cats again.</p>" : ""}
-            <p></p>
-            <h3>Patients</h3>
+            <section class="briefing-card medicine-overview">
+                <div>
+                    <h3 class="briefing-label">Care actions today</h3>
+                    <p class="briefing-stock"><strong>${careLeft}</strong> <span>remaining</span></p>
+                    <p class="briefing-detail">Basic care uses no herbs.</p>
+                </div>
+                <div>
+                    <p class="briefing-detail"><strong>${escapeHtml(dutyDescription(healer))}</strong> · ${escapeHtml(patientStatus(healer))}</p>
+                    <p class="briefing-detail">Healing <strong>${healer.skills.healing ?? 0}/10</strong>
+                    ${(healer.skills.healing ?? 0) < 10 ? ` · Diagnostic experience ${healer.diagnosisExperience ?? 0}/3` : ""}</p>
+                    ${unavailable ? '<p class="briefing-detail">Rest until you can care for other cats again.</p>' : ""}
+                </div>
+            </section>
+            <div class="medicine-layout medicine-layout--split">
+            <section class="panel">
+            <div class="panel-heading medicine-card-heading"><h3>Patients</h3>
+                ${autoPatient ? button("triage", `Follow triage · ${autoPatient.cat.name}`, autoPatient.cat, !careLeft) : ""}
+            </div>
+            ${review ? `<p class="medicine-review">Care is under review until day ${review.supervisionUntil}. Ordinary treatment is available.</p>` : ""}
+            ${ClanIncidents.pendingConfession(healer) ? `<div class="medicine-review">${button("deathberry-confession", "Speak to Clan leader", healer)}</div>` : ""}
+            <div class="profile-card-list">
             ${patients.map(cat => {
-                const available = !unavailable || cat === healer;
-                const diagnosed = (cat.conditions ?? []).some(condition => condition.stageDay <= state.day &&
-                    condition.diagnosedSeverity === condition.severity && condition.diagnosedStageDay === condition.stageDay);
-                const status = !needsIsolation(cat) ? "Healthy" :
-                    diagnosed ? CatConditions.describe(cat, state.day).join("; ") : "Unwell";
-                const requestsAnother = DeathberryIncidents.prefersOtherHealer(cat, healer);
-                return `<div class="profile-card">
-                    <strong>${escapeHtml(cat.name)}</strong>
-                    <p>${escapeHtml(status)}${cat.quarantined ? " · In quarantine" : ""}</p>
-                    ${requestsAnother ? "<p>Would prefer another healer if one is available.</p>" : ""}
-                    <div class="profile-controls">
-                        ${button("diagnose", "Diagnose", cat, !available)}
-                        ${button(cat.quarantined ? "release" : "quarantine", cat.quarantined ? "Release" : "Quarantine", cat, !available)}
-                        ${DeathberryIncidents.canAskWishes(healer, cat) ? button("care-wishes", `Ask what ${cat.name} needs`, cat) : ""}
-                        ${DeathberryIncidents.eligible(healer, cat) ? button("deathberry", "Feed deathberry", cat) : ""}
+                const available = canProvideCare(healer, cat);
+                const status = patientStatus(cat);
+                const contagious = hasGreencough(cat);
+                const requestsAnother = ClanIncidents.prefersOtherHealer(cat, healer);
+                return `<article class="profile-card">
+                    <div class="medicine-card-heading">
+                        <h4>${escapeHtml(cat.name)}</h4>
+                        <span class="tag">${escapeHtml(dutyDescription(cat))}</span>
                     </div>
-                    ${treatment.filter(patient => patient.cat === cat).map(patient => {
-                        const known = patient.condition.diagnosedSeverity === patient.condition.severity &&
-                            patient.condition.diagnosedStageDay === patient.condition.stageDay;
-                        const disabled = !available || healer.lastTreatmentDay === state.day;
-                        const id = escapeHtml(`herb-${cat.id}-${patient.condition.id}`);
-                        const options = ClanHerbs.medicinal.filter(herb => ClanHerbs.count(state.herbInventory, herb) > 0);
-                        return `<div class="profile-controls">
-                            <label for="${id}">${known ? patient.name : "Undiagnosed condition"} · ${patient.herbCost} needed</label>
-                            <select id="${id}"${disabled ? " disabled" : ""}>
-                                <option value="">Choose a supply</option>
-                                ${options.map(herb => {
-                                    const stock = ClanHerbs.count(state.herbInventory, herb);
-                                    return `<option value="${herb.id}"${stock < patient.herbCost ? " disabled" : ""}>${herb.name} (${stock})</option>`;
-                                }).join("")}
-                            </select>
-                            <button type="button" class="button primary" data-medicine-action="treat"
-                                data-patient="${escapeHtml(cat.id)}" data-condition="${patient.condition.id}"
-                                ${disabled || !options.some(herb => ClanHerbs.count(state.herbInventory, herb) >= patient.herbCost) ? "disabled" : ""}>Treat</button>
-                        </div>`;
-                    }).join("")}
-                </div>`;
-            }).join("") || "<p>No cats need care today.</p>"}
-            <h3>Apprentice</h3>
+                    <p class="muted">${escapeHtml(status)}</p>
+                    ${requestsAnother ? "<p class='muted'>Would prefer another healer if one is available.</p>" : ""}
+                    <div class="action-row">
+                        ${button("diagnose", "Diagnose", cat, !available)}
+                        ${cat.quarantined || contagious ? button(cat.quarantined ? "release" : "quarantine",
+                            cat.quarantined ? "Release" : "Isolate", cat, !available) : ""}
+                        ${ClanIncidents.canAskWishes(healer, cat) ? button("care-wishes", `Ask what ${cat.name} needs`, cat) : ""}
+                        ${ClanIncidents.eligible(healer, cat) ? button("deathberry", "Feed deathberry", cat) : ""}
+                    </div>
+                    ${treatment.filter(patient => patient.cat === cat).map(patient => renderPatientCare(healer, patient)).join("")}
+                </article>`;
+            }).join("") || "<p class='medicine-empty muted'>No cats need care today.</p>"}
+            </div>
+            </section>
+            <div class="medicine-side">
+            <section class="panel">
+                <div class="panel-heading"><h3>Medicine stores</h3></div>
+                <ul class="medicine-stores">
+                ${ClanHerbs.medicinal.map(herb => {
+                    const stock = ClanHerbs.count(state.herbInventory, herb);
+                    const purpose = escapeHtml(herb.purpose);
+                    return `<li>
+                        <details class="medicine-herb">
+                            <summary>${escapeHtml(herb.name)}
+                                <span class="medicine-herb-preview" aria-hidden="true">${purpose}</span>
+                            </summary>
+                            <p class="medicine-herb-purpose">${purpose}</p>
+                        </details>
+                        <strong class="tag"${stock === 0 ? ' data-stock="empty"' : ""}>${stock}</strong>
+                    </li>`;
+                }).join("")}
+                </ul>
+                ${berries ? `<p class="medicine-cache">Hidden cache: ${berries} deathberr${berries === 1 ? "y" : "ies"}.</p>` : ""}
+            </section>
+            <section class="panel">
+            <div class="panel-heading"><h3>Apprentice</h3></div>
             ${apprentice ? `<p>${escapeHtml(apprentice.name)} is training with you.</p>` : reservedKit ? `
                 <p>You privately chose ${escapeHtml(reservedKit.name)}. The Clan will learn of your choice when the kit turns 6 moons old.</p>
                 ${button("cancel-reservation", "Cancel reservation", reservedKit, unavailable)}
             ` : choices ? `
-                <p>Reserve a kit privately or choose an apprentice to start medicine cat training now.</p>
+                <p>Reserve a kit privately or choose an apprentice to start training medicine with you now.</p>
                 <div class="profile-controls">${choices}</div>
             ` : hasMedicineApprenticeSlot()
                 ? "<p>No kits or apprentices are available.</p>"
                 : `<p>All ${MEDICINE_APPRENTICE_LIMIT} medicine cat apprentice slots are filled.</p>`}
+            </section>
+            </div>
+            </div>
         `;
     }
 
     function handleMedicineAction(action, id, conditionId) {
         const healer = playerCat();
         const cat = getCat(id);
-        if (healer?.rank !== "Medicine Cat" || !cat ||
-            (healer !== cat && (healer.quarantined || healer.health < 35))) return;
+        if (!healer || !cat || !$("questCard").hidden) return;
+
+        if (action === "visit" || action === "bring-prey" || action === "supervised-care") {
+            let message;
+            if (action === "supervised-care") {
+                const patient = CatConditions.patientsNeedingTreatment([cat], state.day)
+                    .find(candidate => candidate.condition.id === conditionId);
+                message = giveSupervisedCare(healer, patient, supervisingHealer(healer));
+            } else {
+                message = visitPatient(healer, cat, action === "bring-prey");
+            }
+            if (message) {
+                saveGame(false);
+                render();
+                showNotice(message);
+            }
+            return;
+        }
+        if (healer.rank !== "Medicine Cat" || !canProvideCare(healer, cat)) return;
 
         if (["deathberry", "deathberry-confession", "care-wishes"].includes(action)) {
             if ($("questCard").hidden) {
-                if (action === "deathberry") DeathberryIncidents.openChoice(healer, cat);
-                else if (action === "care-wishes") DeathberryIncidents.askWishes(healer, cat);
-                else if (healer === cat) DeathberryIncidents.confession(healer);
+                if (action === "deathberry") ClanIncidents.openChoice(healer, cat);
+                else if (action === "care-wishes") ClanIncidents.askWishes(healer, cat);
+                else if (healer === cat) ClanIncidents.confession(healer);
             }
             return;
         }
@@ -3266,12 +4066,19 @@
         let message;
         if (action === "diagnose" && needsIsolation(cat)) {
             message = diagnosePatient(healer, cat);
-        } else if (action === "treat" && healer.lastTreatmentDay !== state.day) {
+        } else if (action === "triage") {
+            const patients = livingCats().filter(candidate => canProvideCare(healer, candidate));
+            message = followTriage(healer, triagePatient(healer, patients));
+        } else if (action === "treat" || action === "basic-care") {
             const patient = CatConditions.patientsNeedingTreatment([cat], state.day)
                 .find(candidate => candidate.condition.id === conditionId);
-            const herb = ClanHerbs.get($(`herb-${id}-${conditionId}`)?.value);
-            if (patient) message = treatPatient(healer, patient, herb);
-        } else if (action === "quarantine" && !cat.quarantined && needsIsolation(cat)) {
+            if (action === "basic-care") {
+                message = treatPatient(healer, patient);
+            } else {
+                const herb = ClanHerbs.get($(`herb-${id}-${conditionId}`)?.value);
+                message = herb ? treatPatient(healer, patient, herb) : "Choose a remedy first.";
+            }
+        } else if (action === "quarantine" && !cat.quarantined && hasGreencough(cat)) {
             message = setQuarantine(cat, true);
         } else if (action === "release" && cat.quarantined) {
             message = setQuarantine(cat, false);
@@ -3300,43 +4107,42 @@
         const selectionChance = 0.2 ** Math.max(0, healers.length - 1);
         const busy = new Set();
         for (const cat of cats) {
-            if (cat.quarantined && !needsIsolation(cat)) setQuarantine(cat, false);
+            if (cat.quarantined && !hasGreencough(cat)) setQuarantine(cat, false);
         }
-        DeathberryIncidents.recordPatientRequests();
+        ClanIncidents.recordPatientRequests();
 
-        const patientsAvoiding = healer => cats.filter(cat => DeathberryIncidents.prefersOtherHealer(cat, healer)).length;
+        const patientsAvoiding = healer => cats.filter(cat => ClanIncidents.prefersOtherHealer(cat, healer)).length;
         for (const healer of healers.sort((a, b) => patientsAvoiding(a) - patientsAvoiding(b))) {
             if (healer.id === state.playerCatId || healer.health < 35 || healer.energy < 20) continue;
-            const accessible = healer.quarantined ? [healer] : cats;
-            for (const cat of accessible) {
-                if (!cat.quarantined && hasGreencough(cat)) {
+            if (canProvideCare(healer)) {
+                for (const cat of cats.filter(cat => !cat.quarantined && hasGreencough(cat))) {
                     setQuarantine(cat, true);
                     busy.add(healer.id);
                 }
             }
-            const patients = healer.quarantined ? [healer] : cats;
-            const treatment = CatConditions.patientsNeedingTreatment(patients, state.day);
-            const patient = treatment[0];
-            if (patient) {
-                diagnosePatient(healer, patient.cat, false);
-                busy.add(healer.id);
-            }
+
+            const accessible = canProvideCare(healer) ? cats : [healer];
+            const others = healers.filter(other => other !== healer && other.id !== state.playerCatId && canProvideCare(other));
+            const patient = triagePatient(healer, accessible, others);
             const stock = state.herbInventory;
-            const needed = patient && !ClanHerbs.affordable(stock, patient)
-                ? ClanHerbs.remedies(patient).sort((a, b) => ClanHerbs.count(stock, b) - ClanHerbs.count(stock, a))[0]
+            const courseRemedies = patient?.dosesNeeded ? ClanHerbs.remedies(patient) : [];
+            const dosesLeft = patient ? patient.dosesNeeded - patient.dosesGiven : 0;
+            const needed = courseRemedies.length && !courseRemedies.some(herb => ClanHerbs.count(stock, herb) >= dosesLeft)
+                ? courseRemedies.sort((a, b) => ClanHerbs.count(stock, b) - ClanHerbs.count(stock, a))[0]
                 : ClanHerbs.medicinal.find(herb => ClanHerbs.count(stock, herb) < 3);
-            if (!healer.quarantined && !healer.pregnancy && needed && healer.lastHerbDay !== state.day) {
+            if (CatConditions.duty(healer, state.day) === "full" && !healer.pregnancy &&
+                healer.energy >= 30 && needed && healer.lastHerbDay !== state.day) {
                 const location = LOCATIONS.find(loc => needed.routes.includes(loc.id));
                 gatherHerbs(healer, location, { preferred: needed });
                 healer.energy = clamp(healer.energy - 10, 0, 100);
                 busy.add(healer.id);
             }
-            const affordable = treatment.find(candidate => !DeathberryIncidents.prefersOtherHealer(candidate.cat, healer) &&
-                ClanHerbs.affordable(stock, candidate)) ?? treatment.find(candidate => ClanHerbs.affordable(stock, candidate));
-            if (affordable && healer.lastTreatmentDay !== state.day) {
-                if (affordable.cat !== patient.cat) diagnosePatient(healer, affordable.cat, false);
-                treatPatient(healer, affordable, ClanHerbs.affordable(stock, affordable));
+
+            let nextPatient = patient;
+            while (nextPatient && CatConditions.careActionsLeft(healer, state.day)) {
+                if (!followTriage(healer, nextPatient)) break;
                 busy.add(healer.id);
+                nextPatient = triagePatient(healer, accessible, others);
             }
 
             if (canChooseMedicineApprentice(healer)) {
@@ -3352,6 +4158,12 @@
                     busy.add(healer.id);
                 }
             }
+        }
+        for (const apprentice of cats.filter(cat => cat.id !== state.playerCatId)) {
+            const mentor = supervisingHealer(apprentice);
+            if (!mentor || mentor.id === state.playerCatId) continue;
+            const patient = CatConditions.patientsNeedingTreatment(cats, state.day).find(acceptsSupervisedCare);
+            if (giveSupervisedCare(apprentice, patient, mentor)) busy.add(apprentice.id);
         }
         return busy;
     }
@@ -3406,7 +4218,7 @@
         }
         const healer = getCat(dream.healerId);
         const response = warnClan
-            ? `${healer.name} warned the clan about a coming ${kind}. The clan began preparing.`
+            ? `${healer.name} shared the warning about a coming ${kind}. The Clan could prepare for the danger.`
             : `${healer.name} kept the warning private and prepared for the ${kind} alone.`;
         const message = dream.omen ? `${dream.omen} ${response}` : response;
         rememberEvent(healer, `${kind}_omen`, {
@@ -3427,7 +4239,7 @@
             state.medicineDream = null;
             return false;
         }
-        if (dream.visitorId && DeathberryIncidents.isVictimOf(healer.id, dream.visitorId)) {
+        if (dream.visitorId && ClanIncidents.isVictimOf(healer.id, dream.visitorId)) {
             delete dream.visitorId;
             dream.omen = medicineOmen(healer, dream.kind);
         }
@@ -3474,7 +4286,7 @@
         for (const healer of livingCats().filter(cat => cat.rank === "Medicine Cat")) {
             if (!chance(clamp(healer.faith ?? 50, 0, 100) * (canForeseeDisaster ? .003 : .002))) continue;
             state.nextDreamDay = state.day + 10;
-            const visitors = state.starClan.filter(cat => !DeathberryIncidents.isVictimOf(healer.id, cat.id));
+            const visitors = state.starClan.filter(cat => !ClanIncidents.isVictimOf(healer.id, cat.id));
             const visitor = visitors.length ? pick(visitors) : null;
             let threat = canForeseeDisaster && chance(.65) ? pending : null;
             if (!threat && canScheduleWildfire() && chance(.04)) {
@@ -3490,6 +4302,7 @@
                     ? `${visitor.name} visited ${healer.name} in a dream. They sat together and talked beneath the stars until ${healer.name} woke up.`
                     : `${healer.name} dreamed of stars reflected in still water and woke without a clear omen.`);
                 if (signReader && !remembrance) delete signReader.moonpoolSignDay;
+                if (signReader || visitor) adjustFaith(healer, 1);
                 rememberEvent(healer, visitor && (!signReader || remembrance) ? "starclan_dream" : "dream", {
                     description,
                     importance: 3,
@@ -3501,54 +4314,95 @@
             }
             const omen = medicineOmen(healer, threat.kind, visitor);
             threat.omenSeen = true;
+            threat.omenDreamerId = healer.id;
             state.medicineDream = {
                 healerId: healer.id, day: threat.day, kind: threat.kind ?? "flood", weatherStart: threat.weatherStart, omen,
                 visitorId: visitor?.id
             };
-            return showMedicineDream();
+            if (healer.id !== state.playerCatId) showMedicineDream();
+            return true;
         }
         return false;
+    }
+
+    function recordDisasterStanding(disaster, casualties) {
+        const leader = getCat(disaster.response?.leaderId);
+        if (!leader) return "";
+        const witnesses = livingCats().filter(cat => cat !== leader && cat.age >= 6 && cat.rank !== "Prisoner");
+        if (!witnesses.length) return "";
+        const { trust, respect } = Leadership.disasterStanding(casualties);
+        for (const cat of witnesses) {
+            Relationships.adjustTrust(cat, leader, trust);
+            Leadership.adjustRespect(cat, leader, respect);
+        }
+        return trust > 0
+            ? `The survivors gained trust and respect for ${leader.name}'s handling of the disaster.`
+            : `The casualties shook the survivors' trust and respect for ${leader.name}.`;
+    }
+
+    function confirmDisasterOmen(disaster, report) {
+        const dreamer = getCat(disaster.omenDreamerId ?? disaster.healerId);
+        if (!dreamer?.alive) return;
+        adjustFaith(dreamer, 4);
+        report.push(`${dreamer.name} recognized the disaster from the dream. Seeing the warning come true strengthened ${CatPronouns.get(dreamer).possessive} faith in StarClan.`);
     }
 
     function resolveDisaster() {
         const disaster = state.disaster;
         if (!disaster || disaster.day > state.day) return "";
+        const spell = state.weather?.spell;
+        if (weatherDisasterAlreadyPlanned(spell)) spell.sceneResolved = true;
         state.disaster = null;
         if (disaster.kind === "wildfire") return resolveWildfire(disaster);
 
         const report = [disaster.weatherId === "thunderstorm"
             ? "The thunderstorm raged through the night, causing the river to swell. A flood swept through camp before dawn."
             : "Floodwater swept through camp before dawn."];
-        const suppliesMoved = (state.floodSuppliesSafeUntil ?? 0) >= state.day;
+        const suppliesMoved = disaster.suppliesMoved || (state.floodSuppliesSafeUntil ?? 0) >= state.day;
         const preyLost = suppliesMoved ? 0 : Math.min(state.prey, dailyPreyNeed());
         state.prey -= preyLost;
         if (suppliesMoved) report.push("The prey and bedding were safe on higher ground.");
         else if (preyLost) report.push(`The flood washed away ${preyLost} prey.`);
         const deaths = [];
         let injuries = 0;
-        for (const cat of livingCats()) {
+        let severeInjuries = 0;
+        let lifeLost = false;
+        const cats = livingCats();
+        const evacuated = disaster.response?.action === "evacuate";
+        for (const cat of cats) {
             const prepared = disaster.warnClan || cat.id === disaster.healerId;
             const roll = Math.random();
-            const baseDeathRisk = prepared ? .005 : .025;
+            const baseDeathRisk = evacuated ? .003 : prepared ? .005 : .025;
             const swimming = clamp(CatConditions.skill(cat, "swimming"), 0, 10);
             const deathRisk = baseDeathRisk * (1 - swimming * .07);
             if (roll < deathRisk) {
-                deaths.push(cat.name);
-                recordDeath(cat, `${cat.name} died in the flood.`);
-            } else if (roll < (prepared ? .09 : .30)) {
+                const result = recordDeath(cat, `${cat.name} died in the flood.`, undefined, cats);
+                if (result.revived) {
+                    lifeLost = true;
+                    report.push(result.message);
+                }
+                else deaths.push(cat.name);
+            } else if (roll < (evacuated ? .06 : prepared ? .09 : .30)) {
                 injuries++;
                 if (roll < baseDeathRisk) {
                     report.push(`${cat.name} was swept into the flood but swam to higher ground.`);
                 }
                 cat.health = Math.max(1, cat.health - rand(8, 20));
-                const recorded = CatConditions.add(cat, chance(.25) ? "brokenLeg" : "scrape", state.day,
+                const brokenLeg = chance(.25);
+                if (brokenLeg) severeInjuries++;
+                const recorded = CatConditions.add(cat, brokenLeg ? "brokenLeg" : "scrape", state.day,
                     (type, message) => report.push(message));
                 if (!recorded) report.push(`${cat.name} was injured while escaping the flood.`);
             }
         }
-        if (deaths.length === 0 && injuries === 0) {
+        if (!deaths.length && !injuries && !lifeLost) {
             report.push("Every cat escaped safely.");
         }
+        const standing = recordDisasterStanding(disaster, {
+            deaths: deaths.length, injuries, severeInjuries, livesLost: Number(lifeLost)
+        });
+        if (standing) report.push(standing);
+        confirmDisasterOmen(disaster, report);
         const summary = report.join(" ");
         logEvent("disaster", summary);
         return deaths.length ? `${summary} ${new Intl.ListFormat("en").format(deaths)} died in the flood.` : summary;
@@ -3570,85 +4424,193 @@
 
         const cats = livingCats();
         const exposed = cats.filter(cat => cat.id !== disaster.healerId);
-        const deceased = cats.length > 1 && exposed.length && chance(disaster.warnClan ? .10 : .35)
+        const evacuated = disaster.response?.action === "evacuate";
+        const deathChance = evacuated ? .04 : disaster.warnClan ? .10 : .35;
+        const deceased = cats.length > 1 && exposed.length && chance(deathChance)
             ? pick(exposed) : null;
+        let livesLost = 0;
         if (deceased) {
-            recordDeath(deceased, `${deceased.name} died in the wildfire.`);
-            report.push(`${deceased.name} died in the wildfire.`);
+            const result = recordDeath(deceased, `${deceased.name} died in the wildfire.`, undefined, cats);
+            livesLost = Number(result.revived);
+            report.push(result.message);
         }
         const survivors = cats.filter(cat => cat !== deceased && cat.id !== disaster.healerId);
-        const injuryCount = Math.min(survivors.length, disaster.warnClan ? 1 : rand(1, 3));
+        const maxInjuries = evacuated ? Number(chance(.40)) : disaster.warnClan ? 1 : rand(1, 3);
+        const injuryCount = Math.min(survivors.length, maxInjuries);
+        let severeInjuries = 0;
         for (let i = 0; i < injuryCount; i++) {
             const [cat] = survivors.splice(rand(0, survivors.length - 1), 1);
-            cat.health = Math.max(1, cat.health - rand(8, 18));
-            CatConditions.add(cat, "burn", state.day, logEvent);
-            const description = `${cat.name} suffered a burn while escaping the wildfire.`;
+            const damage = rand(8, 18);
+            const severe = !disaster.warnClan && damage >= 16;
+            if (severe) severeInjuries++;
+            cat.health = Math.max(1, cat.health - damage);
+            CatConditions.add(cat, "burn", state.day, logEvent, 0, severe ? "severe" : "serious");
+            const description = `${cat.name} suffered a ${severe ? "severe " : ""}burn while escaping the wildfire.`;
             report.push(description);
             rememberEvent(cat, "wildfire_injury", { description, importance: 4 });
         }
+        const standing = recordDisasterStanding(disaster, {
+            deaths: deceased && !livesLost ? 1 : 0, injuries: injuryCount, severeInjuries, livesLost
+        });
+        if (standing) report.push(standing);
+        confirmDisasterOmen(disaster, report);
         const summary = report.join(" ");
         logEvent("disaster", summary);
         return summary;
     }
 
-    function findWildfireWarning(cats) {
-        const fire = state.disaster;
-        if (fire?.kind !== "wildfire" || fire.source !== "heat" || fire.warningResolved || fire.day <= state.day) return null;
-        const actor = cats.find(cat => cat.id === state.playerCatId && cat.age >= 6) ??
-            cats.find(cat => cat.rank === "Leader") ?? cats.find(cat => cat.age >= 6);
-        if (!actor) return null;
-        return {
-            participants: { actor },
-            event: {
-                id: "wildfire_warning",
-                title: "Smoke on the Wind",
-                description: "A smoky scent pervades the camp, setting cats on edge. A patrol returns, announcing the worst: a wildfire is spreading. Fast. The Clan looks to {actor} to decide whether to evacuate or bury the stores first.",
-                decisionMaker: "actor",
-                npcChoice: "evacuate",
-                choices: [
-                    { id: "evacuate", text: "Lead the Clan out of camp" },
-                    { id: "save_stores", text: "Bury the prey and herbs" }
-                ].map(choice => ({
-                    ...choice,
-                    effects: [{ type: "wildfire_warning", action: choice.id, day: fire.day }]
-                }))
-            }
-        };
+    function canAdviseOnWeather(cat) {
+        return cat?.alive && cat.age >= 6 && cat.rank !== "Prisoner" && cat.rank !== "Kit";
     }
 
-    function resolveWildfireWarning(effect, actor) {
-        const fire = state.disaster;
-        if (fire?.kind !== "wildfire" || fire.day !== effect.day || fire.warningResolved) return;
-        fire.warningResolved = true;
-        const evacuate = effect.action === "evacuate";
-        if (evacuate) fire.warnClan = true;
-        else fire.suppliesMoved = true;
-        const description = evacuate
-            ? `${actor.name} led the Clan away before the fire reached camp.`
-            : `${actor.name} helped bury a cache of prey and herbs to protect it from the fire.`;
-        rememberEvent(actor, "wildfire_warning", { description, importance: 4 });
-        return description;
+    function weatherCommander() {
+        const cats = livingCats().filter(canAdviseOnWeather);
+        return currentLeader() ?? cats.find(cat => cat.rank === "Deputy") ??
+            cats.find(cat => cat.rank === "Medicine Cat") ?? cats.find(cat => cat.age >= 12) ?? cats[0];
+    }
+
+    function commandsWeatherResponse(commander, adviser) {
+        return adviser === commander && ["Leader", "Deputy"].includes(commander.rank);
+    }
+
+    function canGiveLeaderAdvice(cat, leader, excluded = []) {
+        return cat?.alive && cat !== leader && cat.age > 6 && cat.rank !== "Kit" &&
+            cat.rank !== "Prisoner" && !cat.quarantined && !excluded.includes(cat.id);
+    }
+
+    function getLeaderAdvice(leader, choices, previous, excluded = []) {
+        if (!choices.length) return;
+        if (previous?.leaderId === leader.id && (previous.responded ||
+            (canGiveLeaderAdvice(getCat(previous.catId), leader, excluded) && choices.some(choice => choice.id === previous.choiceId)))) {
+            return previous;
+        }
+        const cat = pick(livingCats().filter(member => canGiveLeaderAdvice(member, leader, excluded) &&
+            choices.some(choice => choice.id !== member.id)));
+        if (cat) return { catId: cat.id, leaderId: leader.id, choiceId: pick(choices.filter(choice => choice.id !== cat.id)).id };
+    }
+
+    function leaderAdviceText(advice, choices) {
+        const cat = getCat(advice?.catId);
+        const choice = choices.find(option => option.id === advice?.choiceId);
+        return cat && choice ? ` ${cat.name} suggests “${choice.text}.”` : "";
+    }
+
+    function respondToLeaderAdvice(leader, advice, choiceId) {
+        if (!advice || advice.leaderId !== leader.id || advice.responded) return "";
+        advice.responded = true;
+        const cat = getCat(advice.catId);
+        if (!canGiveLeaderAdvice(cat, leader)) return "";
+        const agreed = choiceId === advice.choiceId;
+        const invested = [cat.personality, cat.secondaryPersonality].some(trait => ["stubborn", "ambitious"].includes(trait));
+        if (!agreed && (!invested || !chance(.45))) return "";
+        Relationships.setRelationship(cat, leader, relationship(cat, leader) + (agreed ? 3 : -2), relationship(leader, cat));
+        Leadership.adjustRespect(cat, leader, agreed ? 2 : -1);
+        const message = agreed ? `${cat.name} appreciated that ${leader.name} followed the suggestion.` :
+            `${cat.name} was upset that ${leader.name} chose a different plan.`;
+        logEvent("leadership", message);
+        return message;
+    }
+
+    function weatherResponseChoices(options, commander, adviser) {
+        if (!adviser || commandsWeatherResponse(commander, adviser)) return options;
+        if (adviser === commander) return [["defer", "Follow the camp's preparations"]];
+        return [...options.map(([id, text]) => [id, `Suggest: ${text}`]), ["defer", `Leave the decision to ${commander.name}`]];
+    }
+
+    function decideWeatherResponse(commander, adviser, proposed, fallback) {
+        if (!adviser || proposed === "defer") return { action: fallback, reaction: "" };
+        if (commandsWeatherResponse(commander, adviser)) return { action: proposed, reaction: "" };
+        if (adviser === commander) return { action: fallback, reaction: "" };
+        const alreadyAgreed = proposed === fallback;
+        const accepted = alreadyAgreed || chance(Leadership.disasterAdviceChance(
+            Relationships.trustToward(commander, adviser), relationship(commander, adviser)
+        ));
+        if (!accepted) return { action: fallback,
+            reaction: `${commander.name} listened to ${adviser.name} and decided to stick with the original plan.` };
+        Relationships.adjustTrust(commander, adviser, 2);
+        Leadership.adjustRespect(commander, adviser, 1);
+        return { action: proposed, reaction: alreadyAgreed ? `${commander.name} agreed with ${adviser.name}'s suggestion.` :
+            `${commander.name} took ${adviser.name}'s advice.` };
+    }
+
+    function showDisasterPlan() {
+        const disaster = state.disaster;
+        if (!disaster || disaster.day > state.day + 1 || disaster.response) return false;
+        const player = playerCat();
+        const adviser = canAdviseOnWeather(player) ? player : null;
+        const commander = weatherCommander();
+        if (!commander) return false;
+
+        const wildfire = disaster.kind === "wildfire";
+        const evacuation = wildfire ? "Lead the Clan out of camp" : "Get the Clan to higher ground";
+        const supplies = wildfire ? "Bury the prey and herbs" : "Move prey and bedding above the flood line";
+        const defaultAction = disaster.warnClan ? "save_stores" : "evacuate";
+        const options = [["evacuate", evacuation], ["save_stores", supplies]];
+        const choices = weatherResponseChoices(options, commander, adviser).map(([id, text]) => ({ id, text }));
+        const makesDecision = commandsWeatherResponse(commander, adviser);
+        if (makesDecision) {
+            disaster.commandAdvice = getLeaderAdvice(commander, choices, disaster.commandAdvice);
+        }
+        const advice = makesDecision ? disaster.commandAdvice : null;
+
+        function commit(proposed, speaker) {
+            if (state.disaster !== disaster || disaster.response) return "";
+            const { action, reaction } = decideWeatherResponse(commander, speaker, proposed, defaultAction);
+            disaster.response = { action, leaderId: commander.id };
+            if (action === "evacuate") disaster.warnClan = true;
+            else disaster.suppliesMoved = true;
+            const order = action === "evacuate" ? evacuation : supplies;
+            const orderText = `${commander.name} decided to ${order[0].toLowerCase()}${order.slice(1)}.`;
+            const description = reaction ? `${reaction} ${orderText}` : orderText;
+            rememberEvent(commander, "disaster_response", { description, importance: 4 });
+            logEvent("story", description);
+            const response = speaker === commander && respondToLeaderAdvice(commander, advice, action);
+            saveGame(false);
+            return response ? `${description} ${response}` : description;
+        }
+
+        if (!adviser || (adviser === commander && !commandsWeatherResponse(commander, adviser))) {
+            commit();
+            return false;
+        }
+
+        const description = wildfire
+            ? "Smoke rolls into camp. The fire is close enough that the Clan has time to leave or secure its stores."
+            : "The river is rising fast. The Clan has time to reach higher ground or move its supplies above the flood line.";
+        StoryEvents.showStoryEvent({
+            title: wildfire ? "Smoke on the Wind" : "The River Is Rising",
+            speaker: "commander",
+            description: `${description} ${makesDecision ? "The Clan waits for your decision." : "{commander} asks what you think the Clan should do."}${leaderAdviceText(advice, choices)}`,
+            decisionMaker: "adviser",
+            choices
+        }, { commander, adviser }, choice => {
+            const outcome = commit(choice.id, adviser);
+            render();
+            if (outcome) showNotice(outcome);
+        });
+        return true;
     }
 
     function planManualPatrol(loc, candidates, player) {
+        const eligible = patrolCandidates(loc, candidates);
         const playerGathers = player?.rank === "Medicine Cat" && player.lastHerbDay !== state.day &&
-            candidates.includes(player);
-        const patrol = ClanPatrols.selectTeam(loc, candidates, player, playerGathers ? "healing" : undefined);
-        const healer = player?.rank === "Medicine Cat" && patrol.includes(player)
-            ? player : patrol.find(cat => cat.rank === "Medicine Cat");
+            eligible.includes(player) && canPatrol(player);
+        const team = ClanPatrols.selectTeam(loc, eligible, player, playerGathers ? "healing" : undefined, undefined, canPatrol);
+        const patrol = separatePatrolDuties(team, player);
+        const healer = player?.rank === "Medicine Cat" && patrol.includes(player) && canPatrol(player)
+            ? player : patrol.find(cat => cat.rank === "Medicine Cat" && canPatrol(cat));
         return { patrol, healer, patrolHealer: healer?.lastHerbDay !== state.day ? healer : undefined };
     }
 
     function resolveRescueDeaths(fallen, describeCause, preferredSurvivor) {
-        if (fallen.length === 1) recordDeath(fallen[0], describeCause(fallen[0]));
-        if (fallen.some(cat => cat.id === state.playerCatId)) {
-            state.playerCatId = preferredSurvivor?.id ?? livingCats().find(cat => !fallen.includes(cat))?.id ?? null;
+        const witnesses = preferredSurvivor ? [...fallen, preferredSurvivor] : fallen;
+        const results = fallen.map(cat => recordDeath(cat, describeCause(cat), undefined, witnesses));
+        if (fallen.some(cat => !cat.alive && cat.id === state.playerCatId)) {
+            state.playerCatId = (preferredSurvivor?.alive ? preferredSurvivor : livingCats()[0])?.id ?? null;
         }
-        if (fallen.some(cat => cat.id === selectedCatId)) selectedCatId = state.playerCatId;
-        if (fallen.length > 1) {
-            for (const cat of fallen) recordDeath(cat, describeCause(cat));
-        }
+        if (fallen.some(cat => !cat.alive && cat.id === selectedCatId)) selectedCatId = state.playerCatId;
         resolveLeadershipVacancy();
+        return results;
     }
 
     function runPatrol(locationId, returning = false) {
@@ -3656,16 +4618,14 @@
         if (!loc) return;
 
         const player = playerCat();
-        const candidates = livingCats().filter(canPatrol);
-
-        if (candidates.length < 1) {
+        const { patrol, healer, patrolHealer } = planManualPatrol(loc, livingCats(), player);
+        if (!patrol.length) {
             showNotice(shortHuntCandidate()
                 ? "No cats are ready for a regular patrol. Try a short hunt near camp."
                 : "No cats are ready for another patrol today. Let the clan rest.");
             return;
         }
 
-        const { patrol, healer, patrolHealer } = planManualPatrol(loc, candidates, player);
         if (healer?.lastHerbDay === state.day && healer.lastHerbNoticeDay !== state.day) {
             healer.lastHerbNoticeDay = state.day;
             saveGame(false);
@@ -3674,15 +4634,58 @@
         }
 
         if (!returning && patrol.includes(player) && StoryEvents.readyAfterFall(player) && StoryEvents.showRecoveredPatrolChoice(player)) return;
+        const refusal = loc.prey[1] > 0 && player?.rank === "Leader" && patrol.includes(player) ?
+            declineVoluntaryPatrol(player, patrol, healer) : "";
         const result = resolvePatrol(loc, patrol, patrolHealer);
-        showNotice(result);
+        showNotice([refusal, result].filter(Boolean).join(" "));
         render();
-        if (!patrolHealer && loc.prey[1] > 0) handlePatrolConflict(patrol, true);
+        if (!showBorderRecruitment() && !patrolHealer && loc.prey[1] > 0) handlePatrolConflict(patrol, true);
         saveGame(false);
     }
 
+    function patrolReady(cat) {
+        return cat.rank !== "Prisoner" && cat.rank !== "Kit" && !ClanDiscipline.hasChores(cat, state.day) &&
+            cat.age >= 6 && cat.health > 20 && cat.energy > 15 && !cat.quarantined && !cat.pregnancy;
+    }
+
     function canPatrol(cat) {
-        return cat.age >= 6 && cat.health > 20 && cat.energy > 15 && !cat.quarantined && !cat.pregnancy;
+        return patrolReady(cat) && CatConditions.duty(cat, state.day) === "full";
+    }
+
+    function patrolCandidates(location, cats) {
+        if (location.id !== "pinewood") return cats.filter(canPatrol);
+        const weather = ClanWeather.patrolEffects(state, seasonName(), location);
+        const predatorNearby = state.predatorRisk?.expiresDay > state.day;
+        const lightRouteOpen = !predatorNearby && !weather.trailObscured && !weather.heatExhaustionRisk && !weather.risk;
+        return cats.filter(cat => canPatrol(cat) ||
+            (lightRouteOpen && patrolReady(cat) && CatConditions.duty(cat, state.day) === "light"));
+    }
+
+    function riverHasHighWater() {
+        return ["rain", "thunderstorm"].includes(ClanWeather.active(state));
+    }
+
+    function canTrainNpcSkill(cat, skill) {
+        const duty = CatConditions.duty(cat, state.day);
+        if (ClanDiscipline.hasChores(cat, state.day) || duty === "rest" || (duty === "light" && !canPracticeInCamp(skill))) return false;
+        if (skill === "swimming" && riverHasHighWater()) return false;
+        const goal = ApprenticeExams.practiceGoal(cat, state.day);
+        if (goal?.skill !== skill || goal.completedDay != null) return true;
+        return goal.lastPracticeDay !== state.day && state.campRestDay !== state.day &&
+            patrolReady(cat) && cat.health >= 35 && cat.energy >= 20 && state.prey >= 5;
+    }
+
+    function canPracticeInCamp(skill) {
+        return skill === "stealth" || skill === "healing";
+    }
+
+    function recordExamPractice(cat, skill, mentor) {
+        if (!ApprenticeExams.recordPractice(cat, skill, state.day)) return;
+        const description = `${cat.name} finished practicing ${skill} for the next warrior exam.`;
+        rememberEvent(cat, "exam_practice_completed", {
+            description, importance: 2, participants: mentor ? [mentor.id] : []
+        });
+        logEvent("training", description);
     }
 
     function dailyPreyNeed(catCount = livingCats().length) {
@@ -3711,12 +4714,11 @@
         render();
     }
 
-    function shortHuntCandidate(excludedId) {
-        const cats = livingCats();
-        if (state.lastShortHuntDay === state.day ||
-            (state.prey >= Math.max(1, expectedMeals(cats)) && cats.some(canPatrol))) return null;
-        return cats.filter(cat => cat.id !== excludedId && cat.age >= 6 && cat.health > 0 &&
-            !cat.quarantined && !cat.pregnancy)
+    function shortHuntCandidate(cats = livingCats(), mealsNeeded = expectedMeals(cats)) {
+        if (state.lastShortHuntDay === state.day || state.prey >= mealsNeeded) return null;
+        return cats.filter(cat => cat.age >= 6 && cat.health > 20 && cat.energy >= 10 &&
+            !["Prisoner", "Kit"].includes(cat.rank) && !ClanDiscipline.hasChores(cat, state.day) &&
+            !cat.pregnancy && CatConditions.duty(cat, state.day) !== "rest")
             .sort((a, b) => b.health - a.health || b.energy - a.energy)[0];
     }
 
@@ -3729,14 +4731,25 @@
         showNotice(message);
     }
 
-    function resolveShortHunt(hunter, priority = "weakest") {
+    function collectShortHunt(hunter) {
         state.lastShortHuntDay = state.day;
         hunter.energy = Math.max(0, hunter.energy - 5);
-        const portions = rand(2, 4);
+        return rand(2, 4);
+    }
+
+    function feedingUrgency(cat) {
+        if (cat.hunger > 75 && cat.health <= 35) return 2;
+        if (cat.hunger >= 60 && cat.health < 60) return 1;
+        return 0;
+    }
+
+    function resolveShortHunt(hunter, priority = "weakest") {
+        const portions = collectShortHunt(hunter);
         const dutyRank = cat => cat.rank === "Medicine Cat" ? 0 :
             cat.age >= 6 && !cat.quarantined && CatConditions.skill(cat, "hunting") >= 4 ? 1 : 2;
         const fed = livingCats().filter(cat => cat.hunger > 35)
-            .sort((a, b) => (priority === "working" ? dutyRank(a) - dutyRank(b) : 0) ||
+            .sort((a, b) => feedingUrgency(b) - feedingUrgency(a) ||
+                (priority === "working" ? dutyRank(a) - dutyRank(b) : 0) ||
                 a.health - b.health || b.hunger - a.hunger)
             .slice(0, portions);
         for (const cat of fed) {
@@ -3751,6 +4764,19 @@
         const message = `${hunter.name} brought back ${portions} prey from a short hunt near camp.${meals}`;
         logEvent("patrol", message);
         return message;
+    }
+
+    function runReliefHunt(cats, hungry, medicineDuty) {
+        const leader = cats.find(cat => cat.rank === "Leader");
+        const requiresEmergency = (leader && leader.id === state.playerCatId) || state.campRestDay === state.day;
+        if (requiresEmergency && state.prey >= hungry.filter(cat => feedingUrgency(cat) === 2).length) return;
+        const available = cats.filter(cat => cat.id !== state.playerCatId && !medicineDuty.has(cat.id));
+        const hunter = shortHuntCandidate(available, hungry.length);
+        if (!hunter) return;
+        const portions = collectShortHunt(hunter);
+        state.prey += portions;
+        logEvent("patrol", `${hunter.name} brought back ${portions} prey from a short hunt before the Clan shared its meals.`);
+        return hunter;
     }
 
     function hasShelteredHuntFallback(loc, weather, goal) {
@@ -3772,9 +4798,10 @@
     function resolvePatrol(loc, patrol, healer) {
         GrowingUp.patrol(patrol, livingCats());
         CatConditions.recordContact(patrol, "patrol", state.day);
+        for (const cat of patrol) CatConditions.recordOutdoorActivity(cat, state.day, logEvent);
         for (const cat of patrol.filter(StoryEvents.readyAfterFall)) StoryEvents.rememberReturnPatrol(cat, loc);
         const weather = ClanWeather.patrolEffects(state, seasonName(), loc);
-        const plan = ClanPatrols.plan(loc, patrol, weather, healer);
+        const plan = ClanPatrols.plan(loc, patrol, weather, healer, canPatrol);
         const { goal, safety, yieldRole } = plan;
 
         for (const cat of patrol) {
@@ -3795,7 +4822,10 @@
         const success = !healer && chance(plan.goalChance);
         const injury = chance(plan.injuryChance);
         const names = new Intl.ListFormat("en").format(patrol.map(cat => cat.name));
-        const report = [];
+        const report = [...plan.approaches];
+        if (loc.id === "pinewood" && !weather.trailObscured) {
+            for (const cat of patrol) cat.knowsPinewoodRoute = true;
+        }
         let completedGoal = false;
         if (healer) {
             const stock = ClanHerbs.total(state.herbInventory);
@@ -3875,9 +4905,160 @@
         if (completedGoal) {
             strengthenPatrolRelationships(patrol);
             if (goal.name === "hunting") recordPatrolCompetition(patrol, goal);
+            if (loc.id === "pinewood" && !healer && !injury) ClanIncidents.considerPatrolConflict(patrol);
         }
         logEvent("patrol", outcome);
+        tryBorderRecruitment(loc, patrol);
         return outcome;
+    }
+
+    function makeBorderVisitor(origin, minAge = 6, reservedPrefixes = []) {
+        const age = rand(minAge, ELDER_MIN_AGE);
+        const genes = randomGenes();
+        return makeCat({
+            id: crypto.randomUUID?.(),
+            age,
+            genes,
+            prefix: getUniquePrefix(genes, reservedPrefixes),
+            skills: origin === "kittypet" ? { ...kitSkills(), climbing: 1 } : undefined
+        });
+    }
+
+    function admitBorderVisitors(visitors, origin) {
+        for (const cat of visitors) {
+            cat.origin = origin;
+            state.cats.push(cat);
+        }
+        const cats = livingCats();
+        const leader = currentLeader() ?? cats.find(cat => cat.rank === "Deputy");
+        for (const cat of visitors.filter(cat => cat.rank === "Apprentice")) {
+            const mentor = chooseApprenticeMentor(leader ?? cat, cats);
+            if (!mentor) continue;
+            cat.mentorId = mentor.id;
+            logEvent("training", `${mentor.name} took ${cat.name} as an apprentice.`);
+        }
+        updateCrushEligibility();
+    }
+
+    function finishBorderRecruitment({ visitor, origin }, actor, result) {
+        delete state.borderRecruitment;
+        if (result === "decline") state.nextBorderRecruitmentDay = state.day + 3 * DAYS_PER_MOON;
+        let description;
+        if (result === "join") {
+            admitBorderVisitors([visitor], origin);
+            description = `${actor.name} welcomed ${visitor.name}, a former ${origin}, into the Clan as a ${visitor.rank.toLowerCase()}.`;
+            recordCatEvent("border_recruitment", [actor, visitor], { description, importance: 3 });
+        } else {
+            const strangerName = origin === "loner" ? visitor.prefix : visitor.name;
+            if (result === "decline") {
+                const contacts = state.knownOutsiders ??= [];
+                contacts.push({ cat: { id: visitor.id, name: strangerName, alive: true }, contactId: actor.id, day: state.day });
+            }
+            description = result === "leave"
+                ? `${actor.name} let ${strangerName}, a ${origin} at the border, go on their way.`
+                : `${strangerName}, a ${origin} at the border, declined ${actor.name}'s invitation to join the Clan.`;
+        }
+        logEvent("recruitment", description);
+        return description;
+    }
+
+    function tryBorderRecruitment(location, patrol) {
+        if (!BorderRecruitment.BORDER_ROUTES.has(location.id) ||
+            state.day < (state.nextBorderRecruitmentDay ?? 0) || state.borderRecruitment ||
+            !chance(BorderRecruitment.ENCOUNTER_CHANCE)) return;
+
+        const finder = patrol.find(cat => cat.id === state.playerCatId) ?? patrol[0];
+        const origin = pick(["loner", "kittypet"]);
+        state.borderRecruitment = { actorId: finder.id, origin, visitor: makeBorderVisitor(origin) };
+        state.nextBorderRecruitmentDay = state.day + 6 * DAYS_PER_MOON;
+    }
+
+    function showBorderRecruitment() {
+        const encounter = state.borderRecruitment;
+        if (!encounter) return false;
+        const { visitor, origin } = encounter;
+        const actor = getCat(state.playerCatId);
+        if (!actor) return false;
+        const event = BorderRecruitment.conversation(visitor, origin, encounter.actorId !== actor.id);
+        event.startNode = encounter.node;
+        event.onDialogueStep = node => {
+            encounter.node = node;
+            saveGame(false);
+        };
+        const stranger = origin === "loner" ? { ...visitor, name: visitor.prefix } : visitor;
+        StoryEvents.showStoryEvent(event, { visitor: stranger, actor }, choice => {
+            const description = finishBorderRecruitment(encounter, actor, choice.id);
+            saveGame(false);
+            render();
+            showNotice(description);
+        });
+        return true;
+    }
+
+    function checkBorderRecovery() {
+        const population = livingCats().length;
+        const probability = BorderRecruitment.recoveryChance(population);
+        if (!probability || state.lastBorderRecoveryDay === state.day) return;
+        state.lastBorderRecoveryDay = state.day;
+        if (!chance(probability)) return;
+
+        const restart = population === 0;
+        const size = restart ? 5 : rand(1, 4);
+        const visitors = [];
+        for (let i = 0; i < size; i++) {
+            const minAge = restart || i === 0 ? 12 : 6;
+            visitors.push(makeBorderVisitor("loner", minAge, visitors.map(cat => cat.prefix)));
+        }
+        const medicineCat = restart ? visitors.reduce((best, cat) =>
+            cat.skills.healing > best.skills.healing ? cat : best) : null;
+        if (medicineCat) medicineCat.rank = "Medicine Cat";
+        admitBorderVisitors(visitors, "loner");
+        state.borderRecovery = { ids: visitors.map(cat => cat.id), choosePov: restart };
+        const names = new Intl.ListFormat("en").format(visitors.map(cat => cat.name));
+        logEvent("recruitment", `${names} came to the border, joined the Clan, and promised to help rebuild.`);
+        if (medicineCat) logEvent("rank", `${medicineCat.name} took charge of the medicine den as the Clan's medicine cat.`);
+    }
+
+    function showBorderRecovery() {
+        const recovery = state.borderRecovery;
+        if (!recovery) return false;
+        const visitors = recovery.ids.map(getCat).filter(Boolean);
+        if (!visitors.length) {
+            delete state.borderRecovery;
+            saveGame(false);
+            return false;
+        }
+        const medicineCat = visitors.find(cat => cat.rank === "Medicine Cat");
+        const description = recovery.choosePov
+            ? 'Five loners cross the border and find camp deserted. They agree to rebuild the Clan. "Let’s check the dens and see what we can save."'
+            : visitors.length === 1
+                ? '{visitor} waits at the border. "I’ve seen how few of you are left. I can hunt and stand watch. Show me where you keep your prey pile."'
+                : '{visitor} steps forward from the group at the border. "We’ve seen how few of you are left. We can hunt and stand watch. Show us where you keep your prey pile."';
+        StoryEvents.showStoryEvent({
+            title: "When the Clan Is Down to Four",
+            speaker: "visitor",
+            description: recovery.choosePov && medicineCat
+                ? `${description} ${medicineCat.name} offers to take charge of the medicine den.`
+                : description,
+            playerChoice: true,
+            choices: recovery.choosePov
+                ? visitors.map(cat => ({
+                    id: cat.id,
+                    text: `Play as ${cat.name}${cat === medicineCat ? " (Medicine Cat)" : ""}`
+                }))
+                : [{ id: "continue", text: "Welcome the new clanmates" }]
+        }, { visitor: visitors[0] }, choice => {
+            if (recovery.choosePov) {
+                state.playerCatId = selectedCatId = choice.id;
+                clanProfileOpen = false;
+            }
+            delete state.borderRecovery;
+            if (recovery.choosePov) resolveLeadershipVacancy();
+            switchView("camp");
+            saveGame(false);
+            render();
+        });
+        return true;
     }
 
     function recordPatrolCompetition(patrol, { lead, name, score }) {
@@ -4000,9 +5181,9 @@
         let choiceId;
         if (enmity) {
             choiceId = chance(confrontational || actor.personality === "wary" ? .30 : .65) ? "accept" : "doubt";
-        } else if (confrontational && chance(.25)) {
+        } else if (event.choices.some(choice => choice.id === "accuse") && confrontational && chance(.25)) {
             choiceId = "accuse";
-        } else if (chance(actor.personality === "ambitious" ? .22 : drive / 3)) {
+        } else if (event.choices.some(choice => choice.id === "claim") && chance(actor.personality === "ambitious" ? .22 : drive / 3)) {
             choiceId = "claim";
         } else {
             choiceId = chance(.25 + drive) ? "rematch" : "concede";
@@ -4028,6 +5209,669 @@
         return cats.filter(cat => cat.rank === "Warrior" && cat.age >= 12 && cat.health > 0);
     }
 
+    function currentLeader() {
+        return livingCats().find(cat => cat.rank === "Leader");
+    }
+
+    function canLeadMeeting(leader) {
+        return leader?.alive && leader.rank === "Leader" && !leader.quarantined && leader.health > 20;
+    }
+
+    function moonpoolDelay(leader) {
+        if (!patrolReady(leader) || CatConditions.duty(leader, state.day) !== "full") {
+            return "The leader needs to recover before traveling to Moonpool Hollow.";
+        }
+        if (["thunderstorm", "snow"].includes(ClanWeather.active(state))) {
+            return "The trail to Moonpool Hollow is unsafe in this weather.";
+        }
+        return "";
+    }
+
+    function exposedBetrayal(leader) {
+        return Object.values(state.deathberryIncidents ?? {}).find(incident =>
+            incident.healerId === leader.id && incident.publicDay != null && incident.motive !== "mercy" &&
+            !leader.leadershipAmends?.includes(incident.id));
+    }
+
+    function leaderScene(title, description, leader, choices, resolve, askClanmate = true) {
+        if (!$("questCard").hidden) {
+            showNotice("Finish the current scene before taking another leader action.");
+            return;
+        }
+        const advice = askClanmate && choices.length > 1 ? dailyLeaderAdvice(leader, title, choices) : null;
+        StoryEvents.showStoryEvent({ title, description: description + leaderAdviceText(advice, choices), choices,
+            decisionMaker: "leader" }, { leader }, choice => {
+            if (playerCat() !== leader || leader.rank !== "Leader") return;
+            const message = resolve(choice.id);
+            const response = respondToLeaderAdvice(leader, advice, choice.id);
+            saveGame(false);
+            render();
+            if (message || response) showNotice([message, response].filter(Boolean).join(" "));
+        });
+    }
+
+    function dailyLeaderAdvice(leader, topic, choices) {
+        if (leader.dailyAdvice?.day !== state.day) leader.dailyAdvice = { day: state.day, topics: {} };
+        const topics = leader.dailyAdvice.topics;
+        const earlier = topics[topic];
+        if (earlier?.responded) return;
+        return topics[topic] = getLeaderAdvice(leader, choices, earlier);
+    }
+
+    function moonpoolVisit(leader, playScene = false) {
+        if (!leader?.alive || leader.rank !== "Leader" || leader.leaderLives != null) return;
+        const delay = moonpoolDelay(leader);
+        if (delay) return delay;
+        const escort = livingCats().find(cat => cat.rank === "Medicine Cat" && patrolReady(cat));
+        const travel = `${leader.name} traveled to Moonpool Hollow ${escort ? `with ${escort.name}` : "alone"}.`;
+        const betrayal = exposedBetrayal(leader);
+        if (betrayal) {
+            const refusal = `${travel} StarClan withheld the nine lives and asked ${leader.name} to answer publicly for what happened to ${betrayal.patientName}.`;
+            if (leader.moonpoolRefusal !== betrayal.id) {
+                leader.moonpoolRefusal = betrayal.id;
+                adjustFaith(leader, -4);
+                recordCatEvent("nine_lives_refused", [leader, escort].filter(Boolean), { description: refusal, importance: 5 });
+                logEvent("rank", refusal);
+            }
+            if (playScene) leaderScene("The Silent Hollow", refusal, leader, [{ id: "return", text: "Return to camp" }], () => refusal);
+            return refusal;
+        }
+
+        const visitors = state.starClan.filter(cat => !ClanIncidents.isVictimOf(leader.id, cat.id))
+            .sort((a, b) => relationship(leader, b) - relationship(leader, a));
+        const formerLeader = visitors.find(cat => cat !== visitors[0] && cat.rank === "Leader") ?? visitors[1];
+        const gifts = [
+            [visitors[0], "courage to take responsibility when the right choice is difficult"],
+            [formerLeader,
+                "judgment to hear an objection before making a decision"],
+            [visitors.find(cat => cat !== visitors[0] && cat !== formerLeader),
+                "patience to tend to old hurts"]
+        ];
+        const description = `${travel} ${gifts.map(([visitor, gift]) =>
+            `${visitor?.name ?? "An ancestor"} offered ${leader.name} a life for ${gift}.`).join(" ")} The gathered ancestors offered the remaining six.`;
+        const accept = () => {
+            if (!Leadership.bless(leader)) return;
+            adjustFaith(leader, 8);
+            delete leader.moonpoolRefusal;
+            leader.nextLeaderDreamDay = state.day + 3;
+            const message = `${description} ${leader.name} returned with nine lives.`;
+            recordCatEvent("nine_lives", [leader, escort].filter(Boolean), { description: message, importance: 5 });
+            logEvent("rank", message);
+            return message;
+        };
+        if (!playScene) return accept();
+        leaderScene("Nine Lives at Moonpool Hollow", description, leader,
+            [{ id: "accept", text: "Accept StarClan's gifts" }, { id: "later", text: "Return to camp for now" }],
+            choice => choice === "accept" ? accept() : `${leader.name} returned to camp. The ceremony can be resumed later.`);
+    }
+
+    function rollLeaderDream() {
+        const leader = currentLeader();
+        if (!leader?.leaderLives || leader.leaderDream || state.day < (leader.nextLeaderDreamDay ?? state.day) ||
+            !chance(.06 + (leader.faith ?? 50) / 500)) return;
+        const visitor = pick(state.starClan.filter(cat => !ClanIncidents.isVictimOf(leader.id, cat.id)));
+        const threat = state.disaster?.day > state.day && !state.disaster.omenSeen ? state.disaster : null;
+        const visitorName = visitor?.name ?? "An ancestor";
+        const grievance = leaderGrievance(leader);
+        const description = threat ? `${visitorName} showed ${leader.name} a vision of ${threat.kind === "wildfire" ?
+            "embers flying toward camp" : "water rising around the nursery"}.` :
+            grievance ? `${visitorName} asked ${leader.name} to listen to the cats whose voices go unheard at meetings.` :
+                `${visitorName} visited ${leader.name} in a dream and spoke about the cats who once guarded the Clan.`;
+        leader.nextLeaderDreamDay = state.day + 10;
+        leader.leaderDream = { description, visitorId: visitor?.id, threatDay: threat?.day, kind: threat?.kind };
+        if (threat) {
+            threat.omenSeen = true;
+            threat.omenDreamerId = leader.id;
+        }
+        if (leader !== playerCat()) resolveLeaderDream(leader, chance((leader.faith ?? 50) / 100));
+    }
+
+    function resolveLeaderDream(leader, share) {
+        const dream = leader.leaderDream;
+        if (!dream) return;
+        delete leader.leaderDream;
+        const shared = `${leader.name} called a Clan meeting to share the dream.`;
+        let message = dream.description;
+        if (dream.threatDay == null) adjustFaith(leader, 1);
+        if (share) {
+            message += ` ${shared}`;
+            const threat = state.disaster;
+            if (threat?.day > state.day && threat.day === dream.threatDay && threat.kind === dream.kind) {
+                const listeners = meetingCats(leader);
+                const support = listeners.filter(cat => Relationships.trustToward(cat, leader) >= 35);
+                if (!listeners.length || support.length * 2 >= listeners.length) {
+                    threat.warnClan = true;
+                    message += " The Clan began preparing before dawn.";
+                } else {
+                    Leadership.changeUnrest(state, 5);
+                    message += " Too few cats trusted the warning to organize camp-wide preparations.";
+                }
+            }
+            leader.lastClanMeetingDay = state.day;
+            logEvent("dream", message);
+        }
+        rememberEvent(leader, "starclan_dream", {
+            description: message, importance: 4, participants: dream.visitorId ? [dream.visitorId] : [],
+            privateOwnerId: share ? undefined : leader.id
+        });
+        return message;
+    }
+
+    function meetingCats(leader) {
+        return livingCats().filter(cat => cat !== leader && cat.age >= 6 &&
+            cat.rank !== "Prisoner" && !cat.quarantined);
+    }
+
+    function leaderGrievance(leader) {
+        return state.leaderGrievances?.find(entry => entry.leaderId === leader.id && getCat(entry.catId));
+    }
+
+    function decisionObjection(leader, cats, concern) {
+        const contenders = cats.map(cat => Leadership.objection(cat, leader, concern, Relationships.trustToward(cat, leader)))
+            .sort((a, b) => b.chance - a.chance);
+        const strongest = contenders[0];
+        return strongest && chance(strongest.chance) ? strongest : null;
+    }
+
+    function recordLeaderObjection(leader, objection, topic, response = "stand", details = {}) {
+        const cat = getCat(objection.catId);
+        if (!cat) return "";
+        const intent = objection.reason === "intentions";
+        if (response === "stand") {
+            if (intent) Relationships.adjustTrust(cat, leader, -5);
+            else Leadership.adjustRespect(cat, leader, -5);
+            Leadership.changeUnrest(state, 12);
+            const grievances = state.leaderGrievances ??= [];
+            if (!grievances.some(entry => entry.catId === cat.id && entry.topic === topic && entry.leaderId === leader.id)) {
+                grievances.push({ ...objection, ...details, leaderId: leader.id, topic, day: state.day });
+            }
+        } else {
+            if (intent) Relationships.adjustTrust(cat, leader, response === "revise" ? 6 : 3);
+            else Leadership.adjustRespect(cat, leader, response === "revise" ? 6 : 3);
+            Leadership.changeUnrest(state, response === "revise" ? -12 : -8);
+        }
+        const reply = { stand: "stood by the decision", explain: "heard the concern and explained the decision",
+            revise: "agreed to reconsider the decision" }[response];
+        const message = `${cat.name} questioned ${leader.name}'s ${objection.reason} about ${topic}. ${leader.name} ${reply}.`;
+        recordCatEvent("leader_objection", [cat, leader], { description: message, importance: 3 });
+        logEvent("leadership", message);
+        return message;
+    }
+
+    function leaderCeremonyCandidates() {
+        const cats = livingCats().filter(cat => cat.health > 0);
+        return {
+            kits: cats.filter(cat => cat.rank === "Kit" && cat.age >= ClanDiscipline.progressAge(cat)),
+            graduates: cats.filter(cat => ApprenticeExams.isCandidate(cat) && cat.age >= ClanDiscipline.progressAge(cat) &&
+                cat.warriorExam?.promoteDay <= state.day)
+        };
+    }
+
+    function mentorWorkload(cat, cats = livingCats()) {
+        return cats.filter(apprentice => apprentice.rank === "Apprentice" && apprentice.mentorId === cat.id).length;
+    }
+
+    function mentorLabel(mentor) {
+        const skills = ["hunting", "fighting", "climbing", "swimming"];
+        const strongest = skills.reduce((best, skill) =>
+            CatConditions.skill(mentor, skill) > CatConditions.skill(mentor, best) ? skill : best);
+        const load = mentorWorkload(mentor);
+        return `${mentor.name} · ${strongest} ${CatConditions.skill(mentor, strongest)} · ${load} ${load === 1 ? "apprentice" : "apprentices"}`;
+    }
+
+    function pendingDisciplineCases(leader) {
+        return canLeadMeeting(leader) ? ClanDiscipline.pending(state, getCat) : [];
+    }
+
+    function disciplineCase(leader) {
+        return pendingDisciplineCases(leader)[0];
+    }
+
+    function disciplineScene(title, description, actor, choices, resolve) {
+        StoryEvents.showStoryEvent({ title, description, choices, decisionMaker: "actor" }, { actor }, choice => {
+            const message = resolve(choice.id);
+            saveGame(false);
+            render();
+            if (message) showNotice(message);
+        });
+    }
+
+    function recordDisciplineResponse(cat, entry, leader, choice) {
+        const response = ClanDiscipline.react(cat, leader, choice, entry.ruling.fair, state.day);
+        const victim = getCat(entry.victimId);
+        if (victim?.alive && response === "rehabilitated" && Relationships.trustToward(victim, cat) >= 25) {
+            Relationships.adjustTrust(victim, cat, 4);
+            Relationships.setRelationship(victim, cat, relationship(victim, cat) + 3, relationship(cat, victim));
+        }
+        const action = { rehabilitated: "took responsibility for the harm", compliant: "accepted the terms of the sentence",
+            resentful: "grew resentful over the sentence" }[response];
+        const message = `${cat.name} ${action}.`;
+        logEvent("discipline", message);
+        return message;
+    }
+
+    function hearDisciplineCase(leader, entry) {
+        if (leader !== currentLeader() || disciplineCase(leader) !== entry) return false;
+        const accused = getCat(entry.accusedId);
+        const victim = getCat(entry.victimId) ?? state.starClan.find(cat => cat.id === entry.victimId);
+        const choices = ClanDiscipline.options(state, accused, entry);
+        const disciplineRecommendation = ClanDiscipline.recommended(state, accused, entry, choices);
+        const recommended = choices.some(choice => choice.id === "exile") &&
+            (Relationships.trustToward(leader, accused) < 25 ||
+                livingCats().filter(cat => cat !== accused && Relationships.trustToward(cat, accused) < 30).length > livingCats().length / 2)
+            ? choices.find(choice => choice.id === "exile") : disciplineRecommendation;
+        const description = `${accused.name} faces a hearing for ${ClanDiscipline.label(entry)}${victim ? ` involving ${victim.name}` : ""}.`;
+        const playerLeads = leader === playerCat();
+        const rulings = playerLeads ? [...choices, { id: "no_punishment" }] : choices;
+        const sentences = rulings.map(choice => ({ id: choice.id, text: ClanDiscipline.sentenceLabel(choice) }));
+        if (playerLeads) {
+            entry.leaderAdvice = getLeaderAdvice(leader, sentences, entry.leaderAdvice, [accused.id, victim?.id]);
+        }
+        const finish = (id, response) => {
+            if (leader !== currentLeader() || disciplineCase(leader) !== entry) return;
+            const chosen = rulings.find(choice => choice.id === id);
+            if (!chosen) return;
+            const involved = leader.id === entry.victimId;
+            const witnesses = entry.witnessIds.map(getCat).filter(Boolean);
+            const challenger = witnesses.find(cat => cat.rank === "Deputy" || cat.rank === "Medicine Cat");
+            const overruled = involved && chosen !== recommended && challenger && entry.witnessIds.length >= 2;
+            const reduced = response === "contest" && involved && challenger && entry.witnessIds.length >= 2 &&
+                chosen !== choices[0] && chosen.id !== "exile";
+            const sentence = overruled ? recommended : reduced ? choices[0] : chosen;
+            ClanDiscipline.apply(state, accused, entry, leader, sentence, livingCats());
+            entry.ruling.fair = sentence === recommended || reduced || entry.kind === "killing";
+            if (involved && (chosen !== recommended || reduced)) {
+                for (const witness of witnesses) {
+                    Relationships.adjustTrust(witness, leader, -7);
+                    Leadership.adjustRespect(witness, leader, -5);
+                }
+                Leadership.changeUnrest(state, 8);
+            }
+            const objection = response === "contest" ? ` ${accused.name} contested the proposed punishment.` :
+                response === "refuse" ? ` ${accused.name} spoke against the proposed punishment.` : "";
+            const decision = overruled || reduced ? ` ${challenger.name} challenged the proposed sentence, and ${leader.name} revised it.` :
+                response === "contest" ? ` ${leader.name} heard the objection and stood by the proposed punishment.` : "";
+            const separation = entry.ruling.separatedUntil
+                ? ` ${accused.name} and ${victim.name} will have separate duties and be kept apart until Day ${entry.ruling.separatedUntil}.` : "";
+            const message = `${description}${objection}${decision} ${leader.name}'s ruling was to ${ClanDiscipline.sentenceLabel(sentence).toLowerCase()}.${separation}`;
+            logEvent("discipline", message);
+            recordCatEvent("clan_discipline", [accused, leader], { description: message, importance: 4 });
+            const reaction = response && recordDisciplineResponse(accused, entry, leader, response);
+            const adviceReaction = !response && leader === playerCat() && respondToLeaderAdvice(leader, entry.leaderAdvice, sentence.id);
+            if (sentence.id === "prison") ClanIncidents.confine(accused, sentence.days);
+            if (sentence.id === "confinement") ClanIncidents.confine(accused, sentence.days, { shortTerm: true });
+            if (sentence.id === "exile") exileCat(accused);
+            resolveLeadershipVacancy();
+            return [message, reaction, adviceReaction].filter(Boolean).join(" ");
+        };
+        if (playerLeads) {
+            const adviser = getCat(entry.leaderAdvice?.catId);
+            const suggestion = adviser && entry.leaderAdvice.choiceId === "no_punishment"
+                ? ` ${adviser.name} asks the Clan to show mercy and close the case without punishment.`
+                : leaderAdviceText(entry.leaderAdvice, sentences);
+            disciplineScene("A Clan Hearing", description + (suggestion || " No other eligible Clanmate is available to advise."),
+                leader, sentences, finish);
+            return true;
+        }
+        if (accused === playerCat()) {
+            disciplineScene("A Clan Hearing", `${description} ${leader.name} intends to ${ClanDiscipline.sentenceLabel(recommended).toLowerCase()}.`,
+                accused, [{ id: "apologize", text: "Take responsibility and apologize" },
+                    { id: "contest", text: "Ask the leader to reconsider" }, { id: "comply", text: "Accept the proposed sentence" },
+                    { id: "refuse", text: "Speak against the proposed sentence" }], response => finish(recommended.id, response));
+            return true;
+        }
+        finish(recommended.id);
+        saveGame(false);
+        return false;
+    }
+
+    function advanceDisciplineResponse() {
+        const due = livingCats().filter(cat => cat.discipline?.reviewDay <= state.day &&
+            !cat.discipline.response && !(cat.discipline.chores > 0) && cat.rank !== "Prisoner");
+        for (const cat of due) {
+            const entry = state.discipline?.cases.find(record => record.id === cat.discipline.caseId);
+            if (!entry?.ruling) continue;
+            const leader = getCat(entry.ruling.leaderId);
+            const respond = choice => recordDisciplineResponse(cat, entry, leader, choice);
+            if (cat === playerCat()) {
+                disciplineScene("After the Ruling", "The Clan has already handed down its sentence. How do you feel about what happened?", cat,
+                    [{ id: "apologize", text: "Take responsibility and apologize" }, { id: "comply", text: "Put it behind you" },
+                        { id: "refuse", text: "You still resent the ruling" }], respond);
+                return true;
+            }
+            respond();
+            saveGame(false);
+        }
+        return false;
+    }
+
+    function reviewLeadership() {
+        const leader = currentLeader();
+        if (!leader) return false;
+        const cats = meetingCats(leader);
+        const convener = cats.find(cat => cat.rank === "Deputy") ?? cats.find(cat => cat.rank === "Medicine Cat");
+        if (!convener || !ClanDiscipline.deposition(state, leader, cats)) return false;
+        const player = playerCat();
+        const yes = cats.filter(cat => cat !== player && Leadership.respectToward(cat, leader) < 40 &&
+            Relationships.trustToward(cat, leader) < 40).length;
+        const finish = vote => {
+            if (leader !== currentLeader()) return;
+            leader.nextDepositionDay = state.day + 30;
+            const deposed = (yes + Number(vote === "remove")) * 2 > cats.length;
+            const formerName = leader.name;
+            if (deposed) {
+                leader.rank = "Warrior";
+                delete leader.leaderLives;
+                delete leader.leaderDream;
+                delete leader.lastLifeLoss;
+                if (/star$/i.test(leader.name)) leader.name = `${leader.prefix ?? leader.name.slice(0, -4)}${leader.formerLeaderSuffix ?? pick(NAMES.suffixes)}`;
+                resolveLeadershipVacancy();
+            }
+            const message = deposed ? `${convener.name} called the vote. The Clan removed ${formerName} from leadership.` :
+                `${convener.name} called the vote, but the Clan did not have a majority for removing ${formerName}.`;
+            logEvent("leadership", message);
+            return message;
+        };
+        if (player && (player === leader || cats.includes(player))) {
+            const choices = player === leader ? [{ id: "observe", text: "Hear the result" }] :
+                [{ id: "remove", text: "Vote to remove the leader" }, { id: "keep", text: "Vote to keep the leader" }];
+            disciplineScene("A Vote on Leadership", `${convener.name} has called the Clan together to consider removing ${leader.name} as leader.`,
+                player, choices, finish);
+            return true;
+        }
+        finish();
+        saveGame(false);
+        return false;
+    }
+
+    function advanceDiscipline() {
+        if (reviewLeadership() || advanceDisciplineResponse()) return true;
+        const leader = currentLeader();
+        let entry = disciplineCase(leader);
+        while (entry) {
+            if (leader === playerCat() && entry.day >= state.day) return false;
+            if (hearDisciplineCase(leader, entry)) return true;
+            const next = disciplineCase(leader);
+            if (next === entry) return false;
+            entry = next;
+        }
+        return false;
+    }
+
+    function renderLeaderDuties(player) {
+        const panel = $("leaderDuties");
+        const leader = currentLeader();
+        panel.hidden = !leader;
+        if (!leader) return;
+        const unrest = state.clanUnrest ?? 0;
+        const standing = unrest >= 35 ? "Unsettled" : unrest >= 12 ? "Uneasy" : "Calm";
+        const isPlayer = player === leader;
+        const canMeet = canLeadMeeting(leader);
+        const pendingCase = isPlayer && disciplineCase(leader);
+        const delay = isPlayer && leader.leaderLives == null ? moonpoolDelay(leader) : "";
+        const button = (action, label, disabled = false, primary = false) =>
+            `<button type="button" class="button${primary ? " primary" : ""}" data-leader-action="${action}"${disabled ? " disabled" : ""}>${label}</button>`;
+        const summary = `
+            <header class="leadership-header">
+                <div>
+                    <p class="eyebrow" id="leadershipTitle">Leadership</p>
+                    <h3 class="leadership-name">${escapeHtml(leader.name)}</h3>
+                    <div class="leadership-status">
+                        <span class="leadership-badge">${Leadership.lifeLabel(leader)}</span>
+                        <span class="leadership-badge" data-standing="${standing.toLowerCase()}">${standing} camp</span>
+                    </div>
+                </div>
+                ${isPlayer ? `<div class="action-row leadership-actions">
+                    ${leader.leaderLives == null ? button("moonpool", "Travel to Moonpool Hollow", !!delay, true) : ""}
+                    ${leader.leaderDream ? button("dream", "Recall StarClan's dream") : ""}
+                    ${button("meeting", "Call a Clan meeting", !canMeet || leader.lastClanMeetingDay === state.day, leader.leaderLives != null)}
+                    ${pendingCase ? button("discipline", `Hear case involving ${escapeHtml(getCat(pendingCase.accusedId).name)}`) : ""}
+                </div>` : ""}
+            </header>
+            ${delay ? `<p class="leadership-notice muted">${escapeHtml(delay)}</p>` : ""}`;
+        if (!isPlayer) {
+            panel.innerHTML = summary;
+            return;
+        }
+        const options = (cats, label = cat => cat.name, selectedId) => cats.map(cat =>
+            `<option value="${escapeHtml(cat.id)}"${cat.id === selectedId ? " selected" : ""}>${escapeHtml(label(cat))}</option>`).join("");
+        const listeners = meetingCats(leader);
+        const { kits, graduates } = leaderCeremonyCandidates();
+        const mentors = apprenticeMentors(livingCats());
+        const nominees = livingCats().filter(cat => cat.rank === "Medicine Cat" && !queenDutyCats(livingCats()).has(cat));
+        const hasCeremony = kits.length || graduates.length;
+        const ceremonyAdvice = hasCeremony && leaderCeremonyAdvice(leader, canMeet);
+        const ceremonyFields = [
+            ...kits.map(kit => {
+                const healer = hasMedicineApprenticeSlot() && nominees.find(cat => cat.reservedMedicineKitId === kit.id);
+                const preferred = chooseApprenticeMentor(leader, livingCats());
+                return healer ? `<p>${escapeHtml(kit.name)} · Medicine training with ${escapeHtml(healer.name)}</p>` :
+                    `<div class="leadership-field"><label for="leader-mentor-${escapeHtml(kit.id)}">Mentor for ${escapeHtml(kit.name)}</label>
+                    <select id="leader-mentor-${escapeHtml(kit.id)}">${options(mentors, mentorLabel, preferred?.id)}
+                    <option value="">${mentors.length ? "Assign a mentor later" : "No mentor available"}</option></select></div>`;
+            }),
+            ...graduates.map(cat => `<div class="leadership-field"><label for="leader-honor-${escapeHtml(cat.id)}">Honor ${escapeHtml(cat.name)} for</label>
+                <select id="leader-honor-${escapeHtml(cat.id)}">
+                    <option value="dedication to training">Dedication to training</option>
+                    <option value="courage in difficult moments">Courage</option>
+                    <option value="care for clanmates">Care for clanmates</option>
+                </select></div>`)
+        ].join("");
+
+        panel.innerHTML = summary + (hasCeremony || listeners.length >= 2 ? `<div class="leadership-groups">
+                ${hasCeremony ? `<section class="leadership-group">
+                    <h4>Today's ceremonies</h4>
+                    ${ceremonyAdvice ? `<p class="muted">${escapeHtml(ceremonyAdvice.description.trim())}</p>` : ""}
+                    <div class="leadership-fields">${ceremonyFields}</div>
+                    <div class="action-row">${button("ceremony", "Perform ceremonies", !canMeet, true)}
+                    ${button("delegate", "Delegate ceremonies")}</div>
+                </section>` : ""}
+                ${listeners.length >= 2 ? `<section class="leadership-group">
+                    <h4>Mediate between clanmates</h4>
+                    <div class="leadership-fields">
+                        <div class="leadership-field"><label for="leaderFirstCat">First cat</label>
+                            <select id="leaderFirstCat">${options(listeners)}</select></div>
+                        <div class="leadership-field"><label for="leaderSecondCat">Second cat</label>
+                            <select id="leaderSecondCat">${options(listeners, undefined, listeners[1].id)}</select></div>
+                    </div>
+                    <div class="action-row">
+                        ${button("reconcile", "Bring together", !canMeet)}
+                        ${button("separate", "Give them space", !canMeet)}
+                    </div>
+                </section>` : ""}
+            </div>` : "");
+    }
+
+    function mediateCats(leader, first, second, action) {
+        if (first === second || !meetingCats(leader).includes(first) || !meetingCats(leader).includes(second)) {
+            return "Choose two different clanmates for mediation.";
+        }
+        const key = ClanDiscipline.pairKey(first.id, second.id);
+        const mediation = state.leaderMediation ??= {};
+        const existing = mediation[key];
+        if (existing?.until > state.day) return `These cats need space until Day ${existing.until}.`;
+
+        const changes = [[first, second], [second, first]].map(([cat, other]) => {
+            const bond = relationship(cat, other);
+            const guarded = ["wary", "stubborn"].some(trait => [cat.personality, cat.secondaryPersonality].includes(trait));
+            const change = Leadership.mediationChange(action, bond, Relationships.trustToward(cat, leader),
+                Leadership.respectToward(cat, leader), guarded);
+            if (!change) {
+                Relationships.adjustTrust(cat, leader, -3);
+                Leadership.changeUnrest(state, 3);
+            }
+            return { value: bond + change, change, cat };
+        });
+        Relationships.setRelationship(first, second, changes[0].value, changes[1].value);
+        mediation[key] = { until: state.day + 7, separate: action === "separate" && changes.some(entry => entry.change) };
+        const opening = action === "reconcile" ? `${leader.name} heard both cats out and invited them to work together.` :
+            `${leader.name} asked ${first.name} and ${second.name} to give each other space and arranged separate duties.`;
+        const reactions = changes.map(({ cat, change }) => change > 0 ? `${cat.name} agreed to try again.` :
+            change < 0 ? `${cat.name} welcomed the distance.` : `${cat.name} resented the interference.`);
+        if (changes.every(entry => entry.change)) Leadership.changeUnrest(state, -4);
+        const description = [opening, ...reactions].join(" ");
+        recordCatEvent("leader_mediation", [leader, first, second], { description, importance: 3 });
+        logEvent("leadership", description);
+        return description;
+    }
+
+    function separatePatrolDuties(team, player) {
+        const ordered = team.includes(player) ? [player, ...team.filter(cat => cat !== player)] : team;
+        const patrol = [];
+        for (const cat of ordered) {
+            const needsSpace = patrol.some(other => ClanDiscipline.separated(state, cat, other));
+            if (!needsSpace) patrol.push(cat);
+        }
+        return patrol;
+    }
+
+    function declineVoluntaryPatrol(leader, patrol, healer) {
+        if ((state.clanUnrest ?? 0) < 20 || state.prey < expectedMeals() || patrol.length < 2 ||
+            leader.lastPatrolRefusalDay === state.day) return "";
+        const dissenter = patrol.find(cat => cat !== leader && cat !== healer &&
+            (Leadership.respectToward(cat, leader) < 35 || Relationships.trustToward(cat, leader) < 35));
+        if (!dissenter || !chance(.30)) return "";
+        leader.lastPatrolRefusalDay = state.day;
+        patrol.splice(patrol.indexOf(dissenter), 1);
+        const message = `${dissenter.name} declined ${leader.name}'s voluntary hunting patrol.`;
+        logEvent("leadership", message);
+        return message;
+    }
+
+    function callClanMeeting(leader) {
+        const grievance = leaderGrievance(leader);
+        const betrayal = leader.moonpoolRefusal && exposedBetrayal(leader);
+        const cat = grievance && getCat(grievance.catId);
+        const choices = [];
+        if (cat) choices.push({ id: "explain", text: "Hear the concern and explain your decision" });
+        if (grievance?.apprenticeId) choices.push({ id: "revise", text: "Reconsider the mentor assignment" });
+        if (betrayal) choices.push({ id: "amends", text: "Acknowledge the betrayal and agree to make amends" });
+        if (leader.leaderDream) choices.push({ id: "dream", text: "Share the StarClan dream" });
+        choices.push({ id: "news", text: "Share camp news" }, { id: "later", text: "End the meeting" });
+        const description = cat ? `${cat.name} wants to speak about ${grievance.topic}.` :
+            `${leader.name} called the Clan together to hear what was on their minds.`;
+        leaderScene("Clan Meeting", description, leader, choices, choice => {
+            leader.lastClanMeetingDay = state.day;
+            if (choice === "dream") return resolveLeaderDream(leader, true);
+            if (choice === "amends") {
+                (leader.leadershipAmends ??= []).push(betrayal.id);
+                for (const listener of meetingCats(leader)) Relationships.adjustTrust(listener, leader, 3);
+                const message = `${leader.name} acknowledged the harm done to ${betrayal.patientName} and agreed to make amends before the Clan. StarClan may hear another appeal.`;
+                logEvent("leadership", message);
+                Leadership.changeUnrest(state, -6);
+                return message;
+            }
+            if (choice === "explain" || choice === "revise") {
+                if (choice === "revise") {
+                    const apprentice = getCat(grievance.apprenticeId);
+                    const replacement = apprentice && chooseApprenticeMentor(leader, livingCats(),
+                        candidate => candidate.id !== apprentice.mentorId);
+                    if (!replacement || apprentice.rank !== "Apprentice" || apprentice.medicineTrack) {
+                        return "There is no suitable replacement mentor right now.";
+                    }
+                    apprentice.mentorId = replacement.id;
+                    logEvent("training", `${replacement.name} took over ${apprentice.name}'s training after the meeting.`);
+                }
+                state.leaderGrievances = state.leaderGrievances.filter(entry => entry !== grievance);
+                return recordLeaderObjection(leader, grievance, grievance.topic, choice);
+            }
+            const message = choice === "news" ? `${leader.name} shared camp news with the Clan. ${mealForecastText()}.` :
+                `${leader.name} called a Clan meeting, then dismissed the Clan.`;
+            logEvent("leadership", message);
+            return message;
+        });
+    }
+
+    function performLeaderCeremonies(leader, delegate = false) {
+        const { kits, graduates } = leaderCeremonyCandidates();
+        if (!kits.length && !graduates.length) return;
+        const cats = livingCats();
+        const deputy = cats.find(cat => cat.rank === "Deputy" && !cat.quarantined && cat.health > 20);
+        const speaker = delegate ? deputy ?? cats.find(cat => cat.rank === "Warrior" &&
+            !cat.quarantined && cat.health > 20) ?? null : leader;
+        const promotions = [];
+        for (const kit of kits) {
+            const choice = delegate ? undefined : $(`leader-mentor-${kit.id}`)?.value;
+            const mentor = getCat(choice);
+            const concern = mentor ? clamp(mentorWorkload(mentor) * .6, 0, 1) : 0;
+            promoteKit(kit, promotions, choice);
+            if (concern && !kit.medicineTrack) {
+                const objection = decisionObjection(leader, [mentor], concern);
+                if (objection) recordLeaderObjection(leader, objection, `${kit.name}'s mentor assignment`,
+                    "stand", { apprenticeId: kit.id });
+            }
+        }
+        recordApprenticeCeremony(promotions, speaker);
+        for (const apprentice of graduates) {
+            const honor = delegate ? undefined : $(`leader-honor-${apprentice.id}`)?.value;
+            graduateApprentice(apprentice, [], { speaker, honor });
+        }
+        return speaker ? `${speaker.name} led the Clan ceremonies.` : "The Clan gathered for the scheduled ceremonies.";
+    }
+
+    function leaderCeremonyAdvice(leader, canMeet) {
+        const choices = [{ id: "delegate", text: "Delegate ceremonies" }];
+        if (canMeet) choices.unshift({ id: "ceremony", text: "Perform ceremonies" });
+        const advice = dailyLeaderAdvice(leader, "ceremonies", choices);
+        if (advice) return { advice, description: leaderAdviceText(advice, choices) };
+    }
+
+    function handleLeaderAction(event) {
+        const action = event.target.closest("[data-leader-action]")?.dataset.leaderAction;
+        const leader = playerCat();
+        if (!action || leader?.rank !== "Leader" || !$("questCard").hidden) return;
+        const canMeet = canLeadMeeting(leader);
+        let message;
+        if (action === "moonpool") message = moonpoolVisit(leader, true);
+        if (action === "dream" && leader.leaderDream) {
+            const choices = [
+                { id: "private", text: "Keep the dream private" },
+                { id: "later", text: "Wait for more signs" }
+            ];
+            if (canMeet && leader.lastClanMeetingDay !== state.day) {
+                choices.unshift({ id: "share", text: "Call a meeting and share the dream" });
+            }
+            leaderScene("A Dream from StarClan", leader.leaderDream.description, leader, choices, choice =>
+                choice === "later" ? undefined : resolveLeaderDream(leader, choice === "share"));
+        }
+        if (action === "meeting" && canMeet && leader.lastClanMeetingDay !== state.day) callClanMeeting(leader);
+        if (action === "discipline") {
+            const entry = disciplineCase(leader);
+            if (entry) hearDisciplineCase(leader, entry);
+        }
+        if (action === "delegate" || (action === "ceremony" && canMeet)) {
+            const advice = leaderCeremonyAdvice(leader, canMeet)?.advice;
+            message = performLeaderCeremonies(leader, action === "delegate");
+            if (message && advice) message = [message, respondToLeaderAdvice(leader, advice, action)].filter(Boolean).join(" ");
+            showApprenticeCeremony();
+        }
+        if (canMeet && (action === "reconcile" || action === "separate")) {
+            const first = getCat($("leaderFirstCat").value);
+            const second = getCat($("leaderSecondCat").value);
+            message = mediateCats(leader, first, second, action);
+        }
+        saveGame(false);
+        render();
+        if (message) showNotice(message);
+    }
+
+    function advanceLeadership() {
+        const leader = currentLeader();
+        state.leaderGrievances = (state.leaderGrievances ?? []).filter(entry =>
+            entry.leaderId === leader?.id && getCat(entry.catId) && state.day - entry.day <= 15);
+        for (const [pair, mediation] of Object.entries(state.leaderMediation ?? {})) {
+            if (state.day >= mediation.until) delete state.leaderMediation[pair];
+        }
+        if (!state.leaderGrievances.length) Leadership.changeUnrest(state, -2);
+        if (!leader || leader === playerCat()) return;
+        if (state.day > (leader.leaderChosenDay ?? 0) && leader.leaderLives == null) moonpoolVisit(leader);
+        const grievance = leaderGrievance(leader);
+        if (grievance && state.day - grievance.day >= 3 && canLeadMeeting(leader)) {
+            recordLeaderObjection(leader, grievance, grievance.topic, "explain");
+            state.leaderGrievances = state.leaderGrievances.filter(entry => entry !== grievance);
+        }
+    }
+
     function appointmentScore(chooser, warrior) {
         return overallSkill(warrior) * 10 + (warrior.respect ?? 50) +
             (warrior.trust ?? 50) + (relationship(chooser, warrior) + 100) / 2;
@@ -4047,7 +5891,17 @@
         $("deputyControls").hidden = !candidates.length;
         $("noDeputyCandidates").hidden = Boolean(candidates.length);
         $("deputyCandidate").innerHTML = candidates.map(cat =>
-            `<option value="${escapeHtml(cat.id)}">${escapeHtml(cat.name)}</option>`).join("");
+            `<option value="${escapeHtml(cat.id)}">${escapeHtml(mentorLabel(cat))}</option>`).join("");
+        const choices = candidates.map(cat => ({ id: cat.id, text: `Appoint ${cat.name}` }));
+        const advice = deputyAdvice(leader, choices);
+        $("deputyAdvice").textContent = leaderAdviceText(advice, choices).trim();
+        $("deputyAdvice").hidden = !$("deputyAdvice").textContent;
+        $("appointDeputyBtn").disabled = !canLeadMeeting(leader);
+    }
+
+    function deputyAdvice(leader, choices) {
+        leader.deputyAdvice = getLeaderAdvice(leader, choices, leader.deputyAdvice);
+        return leader.deputyAdvice;
     }
 
     function appointDeputy(leader, warrior) {
@@ -4059,6 +5913,7 @@
             .sort((a, b) => Relationships.rivalryDrive(b) - Relationships.rivalryDrive(a) ||
                 appointmentScore(leader, b) - appointmentScore(leader, a))[0];
         warrior.rank = "Deputy";
+        delete leader.deputyAdvice;
         const message = `${leader.name} appointed ${warrior.name} as the clan's new deputy.`;
         logEvent("rank", message);
         if (contender && chance(Relationships.rivalryDrive(contender)) &&
@@ -4069,6 +5924,32 @@
             });
         }
         return message;
+    }
+
+    function chooseDeputy(leader, warrior) {
+        if (!canLeadMeeting(leader) || !deputyCandidates(leader).includes(warrior)) return;
+        const candidates = deputyCandidates(leader);
+        const preferred = preferredWarrior(leader, candidates);
+        const concern = preferred === warrior ? 0 :
+            clamp((appointmentScore(leader, preferred) - appointmentScore(leader, warrior)) / 45, 0, 1);
+        const objection = decisionObjection(leader, meetingCats(leader).filter(cat => cat !== warrior), concern);
+        const choices = candidates.map(cat => ({ id: cat.id, text: `Appoint ${cat.name}` }));
+        const advice = leader === playerCat() ? deputyAdvice(leader, choices) : null;
+        const finish = choice => {
+            const appointment = choice === "revise" ? "" : appointDeputy(leader, warrior);
+            const response = objection && (appointment || choice === "revise") ?
+                recordLeaderObjection(leader, objection, "the deputy appointment", choice) : "";
+            const adviceReaction = appointment && respondToLeaderAdvice(leader, advice, warrior.id);
+            return [appointment, response, adviceReaction].filter(Boolean).join(" ");
+        };
+        if (!objection) return finish("stand");
+        const objector = getCat(objection.catId);
+        leaderScene("Choosing a Deputy", `${objector.name} questioned ${leader.name}'s ${objection.reason} about making ${warrior.name} deputy.` +
+            leaderAdviceText(advice, choices), leader, [
+            { id: "explain", text: "Explain the choice and appoint the deputy" },
+            { id: "revise", text: "Reconsider the nomination" },
+            { id: "stand", text: "Stand firm and appoint the deputy" }
+        ], finish, false);
     }
 
     function medicineRank(cat) {
@@ -4090,7 +5971,11 @@
 
     function installLeader(cat) {
         const formerName = cat.name;
+        if (cat.prefix && formerName.startsWith(cat.prefix) && !formerName.endsWith("star")) {
+            cat.formerLeaderSuffix = formerName.slice(cat.prefix.length);
+        }
         cat.rank = "Leader";
+        cat.leaderChosenDay = state.day;
         if (cat.prefix) cat.name = `${cat.prefix}star`;
         return cat.name === formerName ? "" : ` and took the name ${cat.name}`;
     }
@@ -4109,6 +5994,7 @@
     }
 
     function resolveLeadershipVacancy() {
+        if (state.borderRecovery?.choosePov) return;
         const cats = livingCats();
         if (cats.some(cat => cat.rank === "Leader")) return;
         const deputy = cats.find(cat => cat.rank === "Deputy");
@@ -4126,30 +6012,232 @@
         if (warrior && appointLeader(chooser, warrior)) return warrior;
     }
 
-    function chooseApprenticeMentor(leader, cats) {
-        const apprentices = cats.filter(cat => cat.rank === "Apprentice");
-        const mentors = cats.filter(cat => ["Warrior", "Deputy", "Leader"].includes(cat.rank) &&
-            cat.age >= 12 && cat.health > 20 && !cat.quarantined);
+    function apprenticeMentors(cats) {
+        const nursery = queenDutyCats(cats);
+        return cats.filter(cat => ["Warrior", "Deputy", "Leader"].includes(cat.rank) &&
+            cat.age >= 12 && cat.health > 20 && !cat.quarantined && !nursery.has(cat));
+    }
+
+    function chooseApprenticeMentor(leader, cats, canMentor = () => true) {
+        const mentors = apprenticeMentors(cats).filter(canMentor);
         const score = mentor => overallSkill(mentor) * 4 + relationship(leader, mentor) / 5 -
-            apprentices.filter(apprentice => apprentice.mentorId === mentor.id).length * 100;
+            mentorWorkload(mentor, cats) * 100;
         return mentors.reduce((best, candidate) => !best || score(candidate) > score(best) ? candidate : best, null);
     }
 
-    function runNpcLeaderDay() {
+    function canResumeMentoring(mentor, apprentice, cats, nursery) {
+        if (!mentor || mentor.age < 12 || mentor.health <= 20 || mentor.quarantined || nursery.has(mentor)) return false;
+        if (!apprentice.medicineTrack) return ["Warrior", "Deputy", "Leader", "Elder"].includes(mentor.rank);
+        return mentor.rank === "Medicine Cat" && !reservedMedicineKit(mentor) &&
+            !cats.some(cat => cat !== apprentice && cat.rank === "Apprentice" && cat.mentorId === mentor.id);
+    }
+
+    function updateNurseryMentorships(cats, nursery) {
+        const leader = cats.find(cat => cat.rank === "Leader") ?? cats.find(cat => cat.rank === "Deputy");
+        for (const apprentice of cats.filter(cat => cat.rank === "Apprentice")) {
+            const mentor = getCat(apprentice.mentorId);
+            if (mentor && nursery.has(mentor)) {
+                const oldAssignment = apprentice.nurseryMentorship;
+                if (!getCat(oldAssignment?.originalMentorId)) {
+                    apprentice.nurseryMentorship = { originalMentorId: mentor.id };
+                }
+                delete apprentice.mentorId;
+                const text = `${mentor.name} stepped away from training ${apprentice.name} to care for kits in the nursery.`;
+                recordCatEvent("mentor_nursery_leave", [mentor, apprentice], { description: text, importance: 3 });
+                logEvent("training", text);
+            }
+
+            const assignment = apprentice.nurseryMentorship;
+            if (!assignment) continue;
+            const original = getCat(assignment.originalMentorId);
+            if (!getCat(apprentice.mentorId)) {
+                const canReplace = cat => cat !== original && canResumeMentoring(cat, apprentice, cats, nursery);
+                const replacement = apprentice.medicineTrack ? cats.find(canReplace) :
+                    chooseApprenticeMentor(leader, cats, canReplace) ??
+                    cats.find(cat => cat.rank === "Elder" && canReplace(cat));
+                if (replacement) {
+                    apprentice.mentorId = replacement.id;
+                    const text = `${replacement.name} took over ${apprentice.name}'s training${original ? ` during ${original.name}'s nursery leave` : ""}.`;
+                    recordCatEvent("mentor_nursery_reassigned", [apprentice, original, replacement],
+                        { description: text, importance: 3 });
+                    logEvent("training", text);
+                }
+            }
+            if (!original || apprentice.mentorId === original.id) delete apprentice.nurseryMentorship;
+        }
+    }
+
+    function nurseryMentorReturn(apprentice, cats, nursery) {
+        const assignment = apprentice.nurseryMentorship;
+        if (apprentice.rank !== "Apprentice" || apprentice.quarantined || !assignment) return null;
+        const original = getCat(assignment.originalMentorId);
+        if (!canResumeMentoring(original, apprentice, cats, nursery) || apprentice.mentorId === original.id) return null;
+        return { apprentice, original, current: getCat(apprentice.mentorId), assignment };
+    }
+
+    function nurseryMentorRequest(first, second) {
+        const apprentice = first.nurseryMentorship ? first : second;
+        const cats = livingCats();
+        const reunion = nurseryMentorReturn(apprentice, cats, queenDutyCats(cats));
+        const other = apprentice === first ? second : first;
+        return reunion && reunion.original === other && !reunion.assignment.requesterId;
+    }
+
+    function nurseryMentorPreference({ apprentice, original, current }) {
+        const oldBond = relationship(apprentice, original);
+        const newBond = current ? relationship(apprentice, current) : 0;
+        let score = 12 + (oldBond - newBond) * .65 + (Relationships.trustToward(apprentice, original) - 50) * .3;
+        if (!current) score += 25;
+        if (apprentice.personality === "wary" && current) score += oldBond >= 55 ? 12 : -28;
+        if (apprentice.personality === "loyal" && oldBond >= 35) score += 14;
+        if (apprentice.personality === "ambitious" && current) {
+            const skills = apprenticeLessonSkills(apprentice);
+            const advantage = skills.reduce((total, skill) => total +
+                CatConditions.skill(original, skill) - CatConditions.skill(current, skill), 0) / skills.length;
+            score += advantage * 9;
+        }
+        return score;
+    }
+
+    function acceptNurseryMentorRequest(reunion, requester) {
+        const { apprentice, original } = reunion;
+        const score = requester === original ? nurseryMentorPreference(reunion) :
+            22 + relationship(original, apprentice) * .55 +
+            (["gentle", "patient", "loyal"].includes(original.personality) ? 15 : 0);
+        return chance(clamp((45 + score) / 100, .05, .95));
+    }
+
+    function settleNurseryMentorRequest(reunion, requester, accepted) {
+        const { apprentice, original, current } = reunion;
+        const apprenticeAsked = requester === apprentice;
+        const request = apprenticeAsked ? `${apprentice.name} asked to train with ${original.name} again.` :
+            `${original.name} asked ${apprentice.name} to resume their training together.`;
+        const response = accepted ? `${apprentice.name} and ${original.name} agreed to pick up where they left off.` :
+            apprenticeAsked ? `${original.name} encouraged ${apprentice.name} to continue with ${current?.name ?? "a new mentor"}.` :
+                `${apprentice.name} chose to ${current ? `stay with ${current.name}` : "wait for another mentor"}.`;
+        let requesterReaction = "";
+        if (accepted) {
+            apprentice.mentorId = original.id;
+            Relationships.setRelationship(apprentice, original,
+                relationship(apprentice, original) + 3, relationship(original, apprentice) + 3);
+        } else if (apprenticeAsked) {
+            requesterReaction = `${apprentice.name} was disappointed, then went back to the apprentices’ den.`;
+        } else {
+            requesterReaction = ["gentle", "patient"].includes(original.personality)
+                ? `${original.name} respected the choice and offered to help if asked.`
+                : `${original.name} was disappointed but left the decision with the apprentice.`;
+        }
+
+        let reaction = "";
+        if (current) {
+            if (["proud", "ambitious"].includes(current.personality) && (accepted || apprenticeAsked)) {
+                Relationships.setRelationship(current, apprentice,
+                    relationship(current, apprentice) - (accepted ? 6 : 3), relationship(apprentice, current));
+                reaction = `${current.name} took ${accepted ? "the transfer" : "the request"} as a slight after putting so much effort into ${apprentice.name}'s training.`;
+            } else if (["gentle", "patient"].includes(current.personality)) {
+                reaction = `${current.name} understood why the question came up and ${accepted ? "wished the pair well" : "offered to keep working with the apprentice"}.`;
+            } else {
+                reaction = `${current.name} ${accepted ? "said goodbye to the apprentice at the training hollow" : "said they would pick up the next lesson as planned"}.`;
+            }
+        }
+        delete apprentice.nurseryMentorship;
+        const description = [request, response, requesterReaction, reaction].filter(Boolean).join(" ");
+        recordCatEvent("mentor_nursery_return", [apprentice, original, current], { description, importance: 3 });
+        logEvent("training", description);
+        return description;
+    }
+
+    function resolveNurseryMentorRequest(first, second) {
+        if (!nurseryMentorRequest(first, second)) return "That mentor change isn’t available right now.";
+        const cats = livingCats();
+        const apprentice = first.nurseryMentorship ? first : second;
+        const reunion = nurseryMentorReturn(apprentice, cats, queenDutyCats(cats));
+        return settleNurseryMentorRequest(reunion, first, acceptNurseryMentorRequest(reunion, first));
+    }
+
+    function advanceNurseryMentorRequests() {
+        const cats = livingCats();
+        const nursery = queenDutyCats(cats);
+        const notices = [];
+        for (const apprentice of cats) {
+            const reunion = nurseryMentorReturn(apprentice, cats, nursery);
+            if (!reunion || reunion.assignment.requesterId) continue;
+            const { original, current, assignment } = reunion;
+            const initiators = [
+                ...(original.id !== state.playerCatId ? [original] : []),
+                ...(apprentice.id !== state.playerCatId && nurseryMentorPreference(reunion) >= 0 ? [apprentice] : [])
+            ];
+            if (!initiators.length || !chance(.18)) continue;
+            const requester = pick(initiators);
+            const recipient = requester === original ? apprentice : original;
+            if (recipient.id === state.playerCatId) {
+                assignment.requesterId = requester.id;
+            } else {
+                const description = settleNurseryMentorRequest(reunion, requester, acceptNurseryMentorRequest(reunion, requester));
+                if (current?.id === state.playerCatId) notices.push(description);
+            }
+        }
+        return notices;
+    }
+
+    function showNurseryMentorRequest() {
+        const cats = livingCats();
+        const nursery = queenDutyCats(cats);
+        for (const apprentice of cats) {
+            const assignment = apprentice.nurseryMentorship;
+            if (!assignment?.requesterId) continue;
+            const reunion = nurseryMentorReturn(apprentice, cats, nursery);
+            if (!reunion) {
+                delete assignment.requesterId;
+                continue;
+            }
+            const { original, current } = reunion;
+            const mentorAsked = assignment.requesterId === original.id;
+            const requester = mentorAsked ? original : apprentice;
+            const recipient = mentorAsked ? apprentice : original;
+            if (recipient.id !== state.playerCatId) {
+                settleNurseryMentorRequest(reunion, requester, acceptNurseryMentorRequest(reunion, requester));
+                continue;
+            }
+            const asked = mentorAsked ? `“I’ve finished up my duties in the nursery. Would you like to train with me again?”` :
+                `“Now that you’re back from the nursery, would you take me on as an apprentice again again?”`;
+            const description = `${requester.name} approaches ${recipient.name}. ${asked}${current ? ` ${current.name} has been training ${apprentice.name} in the meantime.` : ""}`;
+            StoryEvents.showStoryEvent({
+                title: "A Mentor Returns", description, decisionMaker: "recipient",
+                choices: [
+                    { id: "return", text: "Resume training together" },
+                    { id: "decline", text: current ? `Keep training with ${current.name}` : "Decline the request" }
+                ]
+            }, { recipient }, choice => {
+                const outcome = settleNurseryMentorRequest(reunion, requester, choice.id === "return");
+                saveGame(false);
+                render();
+                showNotice(outcome);
+            });
+            return true;
+        }
+        return false;
+    }
+
+    function runNpcLeaderDay(shortHunter) {
         if (state.campRestDay === state.day) return [];
         const leader = livingCats().find(cat => cat.rank === "Leader");
         if (!leader || leader.id === state.playerCatId) return [];
 
         const deputy = preferredWarrior(leader, deputyCandidates(leader));
-        if (deputy) appointDeputy(leader, deputy);
-        const shortHunter = shortHuntCandidate(state.playerCatId);
-        if (shortHunter) resolveShortHunt(shortHunter);
-        if (leader.quarantined || leader.health <= 20) return shortHunter ? [shortHunter] : [];
+        if (deputy) {
+            const objection = decisionObjection(leader, meetingCats(leader).filter(cat => cat !== deputy), 0);
+            appointDeputy(leader, deputy);
+            if (objection) recordLeaderObjection(leader, objection, "the deputy appointment",
+                leader.personality === "stubborn" ? "stand" : "explain");
+        }
+        if (leader.quarantined || leader.health <= 20) return [];
 
         const cats = livingCats();
         const apprentices = cats.filter(cat => cat.rank === "Apprentice");
         for (const apprentice of apprentices) {
-            if (apprentice.quarantined || apprentice.medicineTrack || getCat(apprentice.mentorId)) continue;
+            if (apprentice.quarantined || apprentice.medicineTrack || apprentice.nurseryMentorship ||
+                getCat(apprentice.mentorId)) continue;
             const mentor = chooseApprenticeMentor(leader, cats);
             if (!mentor) break;
             apprentice.mentorId = mentor.id;
@@ -4157,23 +6245,24 @@
         }
 
         const location = LOCATIONS.find(loc => loc.id === "pinewood");
-        const candidates = cats.filter(cat => cat.id !== state.playerCatId && cat !== shortHunter &&
-            ["Leader", "Deputy", "Warrior", "Queen", "Apprentice"].includes(cat.rank) && canPatrol(cat));
-        const team = ClanPatrols.selectTeam(location, candidates, null, undefined, ClanSocial.patrolPreference);
-        const patrol = ClanSocial.givePatrolRelief(leader, team, candidates);
+        const candidates = patrolCandidates(location, cats.filter(cat => cat.id !== state.playerCatId && cat !== shortHunter &&
+            ["Leader", "Deputy", "Warrior", "Queen", "Apprentice"].includes(cat.rank) && !NPC.prefersCamp(cat)));
+        const team = ClanPatrols.selectTeam(location, candidates, null, undefined, ClanSocial.patrolPreference, canPatrol);
+        const patrol = separatePatrolDuties(ClanSocial.givePatrolRelief(leader, team, candidates.filter(canPatrol)));
+        declineVoluntaryPatrol(leader, patrol);
         if (patrol.length) {
             logEvent("patrol", `${leader.name} sent ${patrol.map(cat => cat.name).join(", ")} to hunt at ${location.name}.`);
             resolvePatrol(location, patrol);
             handlePatrolConflict(patrol);
         }
         // An excused cat rests for the day in place of taking an individual activity.
-        return [...new Set([...team, ...patrol, ...(shortHunter ? [shortHunter] : [])])];
+        return [...new Set([...team, ...patrol])];
     }
     function trainPlayer() {
         const c = playerCat();
         if (!c) return;
         if (c.quarantined) {
-            showNotice("Rest in the medicine den until your quarantine ends.");
+            showNotice("Rest in the medicine cat's den until your quarantine ends.");
             return;
         }
 
@@ -4182,8 +6271,19 @@
             return;
         }
 
+        const duty = CatConditions.duty(c, state.day);
+        if (duty === "rest") {
+            showNotice(`${c.name} needs more rest before practicing.`);
+            return;
+        }
         const skills = ["hunting", "fighting", "stealth", "agility", "stamina", "swimming"];
-        const skill = MedicineExams.trainingFocus(c) ?? ApprenticeExams.trainingFocus(c) ?? pick(skills);
+        const goal = ApprenticeExams.practiceGoal(c, state.day);
+        const goalSkill = goal?.completedDay == null ? goal?.skill : null;
+        const safeToTrain = skill => (duty === "full" || canPracticeInCamp(skill)) &&
+            (skill !== "swimming" || !riverHasHighWater());
+        const focus = [goalSkill, ...SensoryAccess.retrainingSkills(c), MedicineExams.trainingFocus(c), ApprenticeExams.trainingFocus(c)]
+            .find(skill => skill && safeToTrain(skill));
+        const skill = focus ?? pick(skills.filter(safeToTrain));
 
         c.skills[skill] = clamp((c.skills[skill] ?? 1) + 1, 0, 10);
         c.experience += 2;
@@ -4194,6 +6294,7 @@
 
         c.notes.push(text);
         logEvent("training", text);
+        recordExamPractice(c, skill);
         showNotice(text);
         render();
     }
@@ -4204,77 +6305,239 @@
             (first === cat.id && second === clanmate.id) || (first === clanmate.id && second === cat.id));
     }
 
-    function socializePlayer(clanmateId) {
-        const c = playerCat();
-        if (!c || !$("questCard").hidden) return;
-        if (c.quarantined) {
-            showNotice("Rest in the medicine den until your quarantine ends.");
+    function chooseClanmate() {
+        const cat = playerCat();
+        if (!cat || !$("questCard").hidden) return;
+        if (cat.quarantined) {
+            showNotice("Rest in the medicine cat's den until your quarantine ends.");
+            return;
+        }
+        const clanmates = livingCats().filter(other => other !== cat && !other.quarantined);
+        const available = clanmates.filter(other => !talkedToClanmateToday(cat, other));
+        if (!available.length) {
+            showNotice(clanmates.length ? "You've already talked to every available clanmate today." :
+                "No clanmates are available to talk right now.");
             return;
         }
 
-        const targeted = typeof clanmateId === "string";
-        const clanmates = livingCats().filter(other => other !== c && !other.quarantined);
-        const others = clanmates.filter(other => !talkedToClanmateToday(c, other));
-        const loveInterests = targeted ? [] : others.filter(other => StoryEvents.playerConfession(c, other));
-        const other = targeted ? others.find(other => other.id === clanmateId) :
-            others.length && pick(loveInterests.length && chance(.65) ? loveInterests : others);
-        if (!other) {
-            if (!targeted) showNotice(clanmates.length
-                ? "You've already talked to every available clanmate today."
-                : "No clanmates are available to talk right now.");
+        const choices = $("clanmateChoice");
+        choices.replaceChildren();
+        available.sort((first, second) => first.name.localeCompare(second.name));
+        for (const other of available) {
+            const option = document.createElement("option");
+            option.value = other.id;
+            option.textContent = `${other.name} · ${other.rank}`;
+            choices.appendChild(option);
+        }
+        $("clanmatePicker").showModal();
+    }
+
+    function spendTimeTogether(cat, other, activity) {
+        if (activity === "practice") {
+            if (CatConditions.duty(cat, state.day) !== "full" || CatConditions.duty(other, state.day) !== "full") {
+                return "They traded practice tips while resting in camp.";
+            }
+            const skill = cat.skills.hunting ?? 1;
+            cat.skills.hunting = Math.min(10, skill + 1);
+            cat.experience += 2;
+            cat.energy -= 12;
+            other.energy -= 8;
+            return skill < 10 ? `${cat.name}'s hunting skill rose to ${cat.skills.hunting}/10.` :
+                `${cat.name} and ${other.name} finished practicing their stalking.`;
+        }
+        if (activity === "prey") {
+            state.prey--;
+            cat.hunger = Math.max(0, cat.hunger - 20);
+            other.hunger = Math.max(0, other.hunger - 20);
+            return `${cat.name} and ${other.name} shared one portion of prey.`;
+        }
+        cat.energy -= 4;
+        other.energy -= 4;
+        return `${cat.name} and ${other.name} batted a moss ball across camp.`;
+    }
+
+    const CAMP_APPRENTICE_TASKS = {
+        bedding: { label: "Refresh the bedding", work: "replaced the old moss with fresh bedding" },
+        prey: { label: "Tidy the fresh-kill pile", work: "sorted the fresh-kill pile and cleared away old scraps" },
+        herbs: { label: "Sort the herb stores", work: "sorted the dried herbs in the medicine cat's den" }
+    };
+
+    function apprenticeLessonSkills(apprentice) {
+        if (apprentice.medicineTrack) return ["healing"];
+        const skills = ["hunting", "climbing", "fighting"];
+        if (LOCATIONS.some(loc => loc.id === "river")) skills.push("swimming");
+        return skills;
+    }
+
+    function mentorConversation(player, clanmate) {
+        const playerIsApprentice = player.rank === "Apprentice" && player.mentorId === clanmate.id;
+        const [apprentice, mentor] = playerIsApprentice ? [player, clanmate] : [clanmate, player];
+        if (apprentice.rank !== "Apprentice" || apprentice.mentorId !== mentor.id || queenDutyCats(livingCats()).has(mentor) ||
+            !apprentice.alive || !mentor.alive || apprentice.quarantined || mentor.quarantined ||
+            !(apprentice.medicineTrack ? mentor.rank === "Medicine Cat" :
+                ["Warrior", "Elder", "Deputy", "Leader"].includes(mentor.rank))) return null;
+
+        const canWork = apprentice.health > 20 && apprentice.energy >= 8 && CatConditions.duty(apprentice, state.day) !== "rest";
+        const canTrainOutside = state.campRestDay !== state.day && canPatrol(apprentice) && canPatrol(mentor);
+        const skills = apprenticeLessonSkills(apprentice);
+        if (apprentice.medicineTrack) skills.push("hunting");
+        const teachable = skills.filter(skill => {
+            const available = skill === "healing"
+                ? canWork && CatConditions.duty(mentor, state.day) !== "rest" && apprentice.energy >= 15 && mentor.energy >= 8
+                : canTrainOutside && (skill !== "swimming" || !riverHasHighWater());
+            return available && (apprentice.skills[skill] ?? 0) < 10 &&
+                CatConditions.skill(mentor, skill) > (apprentice.skills[skill] ?? 0);
+        });
+        const tasks = canWork ? ["bedding", apprentice.medicineTrack ? "herbs" : "prey"] : [];
+        return {
+            apprentice, mentor, playerIsApprentice, skills: teachable,
+            tasks: tasks.map(id => ({ id, label: CAMP_APPRENTICE_TASKS[id].label }))
+        };
+    }
+
+    function chooseMentorResponse(mentor, apprentice, skills, tasks) {
+        if (apprentice.health <= 20 || apprentice.energy < 15) return "rest";
+        const weights = {
+            ambitious: [75, 20, 5], bold: [70, 20, 10], proud: [50, 40, 10],
+            stubborn: [45, 45, 10], helpful: [55, 30, 15], loyal: [60, 25, 15],
+            playful: [65, 20, 15], curious: [65, 25, 10], observant: [50, 30, 20],
+            gentle: [45, 15, 40], patient: [50, 15, 35], wary: [35, 30, 35]
+        };
+        const primary = weights[mentor.personality] ?? [55, 25, 20];
+        const secondary = weights[mentor.secondaryPersonality];
+        const [training, chores, rest] = secondary
+            ? primary.map((weight, index) => weight * 3 + secondary[index])
+            : primary;
+        const trainWeight = skills.length ? training : 0;
+        const choreWeight = tasks.length ? chores : 0;
+        const roll = rand(1, trainWeight + choreWeight + rest);
+        if (roll <= trainWeight) return "train";
+        return roll <= trainWeight + choreWeight ? "task" : "rest";
+    }
+
+    function resolveMentorConversation(player, clanmate, request) {
+        const pair = mentorConversation(player, clanmate);
+        if (!pair) return "You can’t meet for a lesson right now.";
+        const { apprentice, mentor, playerIsApprentice, skills, tasks } = pair;
+        const action = playerIsApprentice ? chooseMentorResponse(mentor, apprentice, skills, tasks) : request.action;
+        let text;
+        if (action === "train") {
+            const focus = MedicineExams.trainingFocus(apprentice) ?? ApprenticeExams.trainingFocus(apprentice);
+            const skill = playerIsApprentice ? (skills.includes(focus) ? focus : pick(skills)) : request.skill;
+            if (!skills.includes(skill)) return "That lesson isn’t available today.";
+            const lesson = holdApprenticeLesson(mentor, apprentice, skill);
+            const setting = skill === "healing" ? "in the medicine cat's den" : "outside of camp";
+            const lead = playerIsApprentice ? `“All right. Let’s work on ${skill} ${setting}.”` :
+                `${mentor.name} took ${apprentice.name} for a lesson ${setting}.`;
+            text = `${lead} ${lesson}`;
+        } else {
+            if (action === "task") {
+                const taskId = playerIsApprentice ? pick(tasks)?.id : request.task;
+                if (!tasks.some(task => task.id === taskId)) return "That task isn’t available today.";
+                const task = CAMP_APPRENTICE_TASKS[taskId];
+                apprentice.energy -= 4;
+                apprentice.experience += 1;
+                const assignment = playerIsApprentice ? `“${task.label}. We’ll train another time.”` :
+                    `${mentor.name} gave ${apprentice.name} a task in camp.`;
+                text = `${assignment} ${apprentice.name} ${task.work}.`;
+            } else {
+                apprentice.energy = clamp(apprentice.energy + 12, 0, 100);
+                text = `“You can take the day off from training today. Go rest,” ${mentor.name} mewed, dismissing ${apprentice.name} with a tail flick. ${apprentice.name} spent the day in camp.`;
+            }
+            CatConditions.recordContact([mentor, apprentice], "conversation", state.day);
+            apprentice.notes.push(text);
+            logEvent("training", text);
+        }
+        recordCatEvent(`mentor_${action}`, [mentor, apprentice], { description: text, importance: 3 });
+        return text;
+    }
+
+    function socializePlayer(clanmateId, returnToProfile = false) {
+        const cat = playerCat();
+        if (!cat || !$("questCard").hidden) return;
+        if (cat.quarantined) {
+            showNotice("Rest in the medicine cat's den until your quarantine ends.");
+            return;
+        }
+        const other = getCat(clanmateId);
+        if (!other || other === cat || other.quarantined || talkedToClanmateToday(cat, other)) {
+            showNotice("That clanmate is unavailable to talk right now.");
             return;
         }
 
-        if (state.playerConversations?.day !== state.day) {
-            state.playerConversations = { day: state.day, pairs: [] };
-        }
-        state.playerConversations.pairs.push([c.id, other.id]);
-        saveGame(false);
-
-        function finishConversation(text) {
-            if (targeted) switchView("clan");
-            saveGame(false);
+        const returnView = selectedView;
+        function finishConversation() {
+            switchView(returnView);
             render();
-            showNotice(text);
-            if (targeted) $("profilePanel")?.focus();
+            if (returnToProfile) $("profilePanel")?.focus();
         }
 
-        StoryEvents.showClanmateConversation(c, other, choice => {
-            CatConditions.recordContact([c, other], "conversation", state.day);
-            if (choice.followUp) {
-                finishConversation(StoryEvents.resolveClanmateFollowUp(c, other, choice.followUp));
+        function showReply(text) {
+            saveGame(false);
+            StoryEvents.showClanmateReply(other, text, finishConversation);
+        }
+
+        StoryEvents.showClanmateConversation(cat, other, choice => {
+            if (choice.cancelled) {
+                finishConversation();
                 return;
             }
-            if (choice.talkAboutFeelings) {
-                const event = StoryEvents.playerConfession(c, other);
-                if (event) {
-                    StoryEvents.recordEvent(event);
-                    StoryEvents.showStoryEvent(event, { confessor: c, target: other }, (response, participants) => {
-                        const outcome = applyStoryChoice(response, participants) || response.outcome;
-                        logEvent("story", `${event.title} - ${outcome}`);
-                        finishConversation(outcome);
-                    });
-                    return;
-                }
-            }
-            let text = choice.outcome;
-            if (choice.spendTime) {
-                const bond = relationship(c, other);
-                const gain = window.Relationships.routineBondGain(bond, rand(3, 6));
-                setRelationship(c, other, bond + gain);
-                refreshMutualCrush(c, other);
-                c.energy = clamp(c.energy - 4, 0, 100);
-                text += ` Their bond is now ${relationshipLabel(relationship(c, other))}.`;
-                const newCrushes = [tryDevelopCrush(c, other), tryDevelopCrush(other, c)].filter(Boolean);
-                if (newCrushes.length) text += ` ${newCrushes.join(" ")}`;
+
+            const confession = choice.talkAboutFeelings && StoryEvents.playerConfession(cat, other);
+            if (choice.talkAboutFeelings && !confession) {
+                showReply("The moment passed before you could bring it up.");
+                return;
             }
 
-            const privateReport = choice.spendTime && DeathberryIncidents.share(other, c);
-            if (choice.spendTime) DeathberryIncidents.share(c, other);
-            c.notes.push(text);
-            logEvent("relationship", text);
-            finishConversation(privateReport ? `${text} ${privateReport}` : text);
-        }, targeted);
+            if (state.playerConversations?.day !== state.day) {
+                state.playerConversations = { day: state.day, pairs: [] };
+            }
+            state.playerConversations.pairs.push([cat.id, other.id]);
+            if (choice.nurseryMentorReturn) {
+                showReply(resolveNurseryMentorRequest(cat, other));
+                return;
+            }
+            if (choice.mentorship) {
+                showReply(resolveMentorConversation(cat, other, choice.mentorship));
+                return;
+            }
+            CatConditions.recordContact([cat, other], "conversation", state.day);
+
+            if (choice.followUp) {
+                showReply(StoryEvents.resolveClanmateFollowUp(cat, other, choice.followUp));
+                return;
+            }
+            if (confession) {
+                StoryEvents.recordEvent(confession);
+                saveGame(false);
+                StoryEvents.showStoryEvent(confession, { confessor: cat, target: other }, (response, participants) => {
+                    const outcome = applyStoryChoice(response, participants) || response.outcome;
+                    logEvent("story", `${confession.title} - ${outcome}`);
+                    showReply(outcome);
+                });
+                return;
+            }
+
+            const bond = relationship(cat, other);
+            const gain = Relationships.routineBondGain(bond, choice.bond ?? 3);
+            const text = choice.activity ? `${choice.outcome} ${spendTimeTogether(cat, other, choice.activity)}` : choice.outcome;
+            if (choice.activity) {
+                const otherBond = relationship(other, cat);
+                Relationships.setRelationship(cat, other, bond + gain,
+                    otherBond + Relationships.routineBondGain(otherBond, 3));
+            } else {
+                setRelationship(cat, other, bond + gain);
+                cat.energy = Math.max(0, cat.energy - 4);
+            }
+            refreshMutualCrush(cat, other);
+            const newCrushes = [tryDevelopCrush(cat, other), tryDevelopCrush(other, cat)].filter(Boolean);
+            const summary = [text, `Their bond is now ${relationshipLabel(relationship(cat, other))}.`, ...newCrushes].join(" ");
+            const privateReport = choice.spendTime && ClanIncidents.share(other, cat);
+            if (choice.spendTime) ClanIncidents.share(cat, other);
+            cat.notes.push(summary);
+            logEvent("relationship", summary);
+            showReply(privateReport ? `${summary}\n\n${privateReport}` : summary);
+        });
     }
 
     function restPlayer() {
@@ -4294,69 +6557,7 @@
     }
 
 
-    function apprenticeTrainingEvent() {
-        const apprentices = livingCats().filter(c =>
-            c.rank === "Apprentice" &&
-            c.age >= 6 &&
-            !c.quarantined &&
-            c.energy >= 15
-        );
-
-        // No apprentices ready to train, or no event today.
-        if (!apprentices.length || !chance(0.28)) return;
-
-        // Choose one apprentice for today's training session.
-        const trainingFocus = cat => MedicineExams.trainingFocus(cat) ?? ApprenticeExams.trainingFocus(cat);
-        const focused = apprentices.filter(cat => trainingFocus(cat));
-        const apprentice = pick(focused.length && chance(.75) ? focused : apprentices);
-        const focus = trainingFocus(apprentice);
-        const eligibleMentors = livingCats().filter(c =>
-            c.id !== apprentice.id &&
-            c.age >= 12 &&
-            !c.quarantined &&
-            (apprentice.medicineTrack ? c.rank === "Medicine Cat" :
-                ["Warrior", "Elder", "Deputy", "Leader"].includes(c.rank))
-        );
-
-        // Prefer the assigned mentor, if they are still eligible.
-        const mentor = eligibleMentors.find(
-            c => c.id === apprentice.mentorId
-        ) || (eligibleMentors.length ? pick(eligibleMentors) : null);
-
-        if (focus && (!mentor || CatConditions.skill(mentor, focus) <= (apprentice.skills[focus] ?? 0))) {
-            apprentice.skills[focus] = (apprentice.skills[focus] ?? 0) + 1;
-            apprentice.experience += 1;
-            apprentice.energy = clamp(apprentice.energy - 8, 0, 100);
-            apprentice.hunger = clamp(apprentice.hunger + 5, 0, 100);
-            const exam = apprentice.medicineTrack ? "medicine cat" : "warrior";
-            const text = `${apprentice.name} worked on ${focus} in preparation for the ${exam} exam.`;
-            apprentice.notes.push(text);
-            logEvent("training", text);
-            return;
-        }
-        if (!mentor) return;
-
-        // These skills can be taught in the clan's territory.
-        const trainingSkills = apprentice.medicineTrack ? ["healing"] : [
-            "hunting",
-            "climbing",
-            "fighting"
-        ];
-
-        // Swimming lessons are available when the territory has a river.
-        if (!apprentice.medicineTrack && LOCATIONS.some(loc => loc.id === "river")) {
-            trainingSkills.push("swimming");
-        }
-
-        const eligibleSkills = trainingSkills.filter(skill =>
-            (apprentice.skills[skill] || 0) < 10 &&
-            CatConditions.skill(mentor, skill) > (apprentice.skills[skill] || 0)
-        );
-
-        if (!focus && !eligibleSkills.length) return;
-
-        const skill = focus ?? pick(eligibleSkills);
-
+    function holdApprenticeLesson(mentor, apprentice, skill) {
         // A more experienced mentor is better at teaching this skill.
         const mentorSkill = CatConditions.skill(mentor, skill);
         const apprenticeSkill = apprentice.skills[skill] || 0;
@@ -4415,6 +6616,83 @@
 
         apprentice.notes.push(text);
         logEvent("training", text);
+        recordExamPractice(apprentice, skill, mentor);
+        ClanSocial.mentorLesson(mentor, apprentice);
+        return text;
+    }
+
+    function apprenticeTrainingEvent(onDuty) {
+        const apprentices = livingCats().filter(c =>
+            c.rank === "Apprentice" &&
+            c.age >= 6 &&
+            !ClanDiscipline.hasChores(c, state.day) &&
+            CatConditions.duty(c, state.day) !== "rest" &&
+            c.energy >= 15 &&
+            (!ApprenticeExams.practiceGoal(c, state.day) || !onDuty.has(c))
+        );
+
+        // No apprentices ready to train, or no event today.
+        if (!apprentices.length || !chance(0.28)) return;
+
+        // Choose one apprentice for today's training session.
+        const trainingFocus = cat => {
+            const goal = ApprenticeExams.practiceGoal(cat, state.day);
+            return [MedicineExams.trainingFocus(cat), goal?.completedDay == null ? goal?.skill : null, ...SensoryAccess.retrainingSkills(cat),
+                ApprenticeExams.trainingFocus(cat)]
+                .find(skill => skill && canTrainNpcSkill(cat, skill));
+        };
+        const focused = apprentices.filter(cat => trainingFocus(cat));
+        const mentorships = apprentices.filter(cat => {
+            const mentor = getCat(cat.mentorId);
+            return mentor?.mentorshipGoal?.apprenticeId === cat.id && !onDuty.has(cat) && !onDuty.has(mentor) &&
+                CatConditions.duty(mentor, state.day) !== "rest" &&
+                mentor.health >= 35 && mentor.energy >= 25 && state.campRestDay !== state.day;
+        });
+        const preferred = focused.length ? focused : mentorships;
+        const apprentice = pick(preferred.length && chance(.75) ? preferred : apprentices);
+        const focus = trainingFocus(apprentice);
+        const cats = livingCats();
+        const nursery = queenDutyCats(cats);
+        const eligibleMentors = cats.filter(c =>
+            c.id !== apprentice.id &&
+            c.id !== apprentice.nurseryMentorship?.originalMentorId &&
+            !nursery.has(c) &&
+            c.age >= 12 &&
+            CatConditions.duty(c, state.day) !== "rest" &&
+            (c.mentorshipGoal?.apprenticeId !== apprentice.id ||
+                (!onDuty.has(c) && !onDuty.has(apprentice) && c.health >= 35 && c.energy >= 25 &&
+                    state.campRestDay !== state.day)) &&
+            (apprentice.medicineTrack ? c.rank === "Medicine Cat" :
+                ["Warrior", "Elder", "Deputy", "Leader"].includes(c.rank))
+        );
+
+        // Prefer the assigned mentor, if they are still eligible.
+        const mentor = eligibleMentors.find(
+            c => c.id === apprentice.mentorId
+        ) || (eligibleMentors.length ? pick(eligibleMentors) : null);
+
+        if (focus && (!mentor || CatConditions.skill(mentor, focus) <= (apprentice.skills[focus] ?? 0))) {
+            apprentice.skills[focus] = (apprentice.skills[focus] ?? 0) + 1;
+            apprentice.experience += 1;
+            apprentice.energy = clamp(apprentice.energy - 8, 0, 100);
+            apprentice.hunger = clamp(apprentice.hunger + 5, 0, 100);
+            const exam = apprentice.medicineTrack ? "medicine cat" : "warrior";
+            const text = `${apprentice.name} worked on ${focus} in preparation for the ${exam} exam.`;
+            apprentice.notes.push(text);
+            logEvent("training", text);
+            recordExamPractice(apprentice, focus);
+            return;
+        }
+        if (!mentor) return;
+
+        const eligibleSkills = apprenticeLessonSkills(apprentice).filter(skill =>
+            (apprentice.skills[skill] || 0) < 10 &&
+            canTrainNpcSkill(apprentice, skill) &&
+            CatConditions.skill(mentor, skill) > (apprentice.skills[skill] || 0)
+        );
+
+        if (!focus && !eligibleSkills.length) return;
+        holdApprenticeLesson(mentor, apprentice, focus ?? pick(eligibleSkills));
         if (apprentice.mentorId !== mentor.id || !chance(.35)) return;
         const event = { id: "mentor_rivalry", pairCooldown: 12 };
         const students = apprentices.filter(cat => cat !== apprentice && cat.mentorId === mentor.id &&
@@ -4433,11 +6711,11 @@
 
 
 
-    function promoteKit(cat, promotions) {
-        if (cat.rank !== "Kit" || cat.age < 6) return false;
+    function promoteKit(cat, promotions, mentorChoice) {
+        if (cat.rank !== "Kit" || cat.age < ClanDiscipline.progressAge(cat)) return false;
         const kitName = cat.name;
-        updateCatName(cat);
         cat.rank = "Apprentice";
+        updateCatName(cat);
         GrowingUp.kitPromoted(cat, state.day);
         const cats = livingCats();
         const healer = cats.find(member => member.rank === "Medicine Cat" &&
@@ -4447,11 +6725,12 @@
         }
         const leader = cats.find(member => member.rank === "Leader") ?? cats.find(member => member.rank === "Deputy");
         let mentor;
-        if (healer && hasMedicineApprenticeSlot()) {
+        if (healer && !queenDutyCats(cats).has(healer) && hasMedicineApprenticeSlot()) {
             mentor = healer;
             assignMedicineApprentice(healer, cat, false);
         } else {
-            mentor = chooseApprenticeMentor(leader, cats);
+            mentor = mentorChoice === undefined ? chooseApprenticeMentor(leader, cats) :
+                apprenticeMentors(cats).find(candidate => candidate.id === mentorChoice);
             if (mentor) cat.mentorId = mentor.id;
         }
         promotions.push({ apprentice: cat, kitName, mentor });
@@ -4462,16 +6741,17 @@
         const role = apprentice.medicineTrack ? "medicine cat apprentice" : "warrior apprentice";
         const mentorAnnouncement = mentor ? ` Your mentor will be ${mentor.name}.` : "";
         const naming = speaker
-            ? `“${kitName}, you are six moons old today. Step forward and take the name ${apprentice.name}. You will train as a ${role}.${mentorAnnouncement}”`
+            ? `“${kitName}, you are ${apprentice.age} moons old today. Step forward and take the name ${apprentice.name}. You will train as a ${role}.${mentorAnnouncement}”`
             : `${kitName} took the name ${apprentice.name} and began training as a ${role}.`;
         const former = clanHistoryCats().find(cat => cat.id === (mentor?.formerMentorId ?? mentor?.mentorId));
         const lesson = mentor && (apprentice.medicineTrack ? "healing" :
             ["hunting", "fighting", "climbing", "swimming"].reduce((best, skill) =>
                 CatConditions.skill(mentor, skill) > CatConditions.skill(mentor, best) ? skill : best));
         const example = former ? `Carry on what ${former.name} taught you.` : "Share the lessons you have learned with the Clan.";
+        const article = /^[aeiou]/i.test(mentor?.personality ?? "") ? "an" : "a";
         const charge = !mentor ? "The Clan will choose a mentor when one is available." :
             mentor === speaker ? `“I'll guide your training myself, ${apprentice.name}, and teach you what I know about ${lesson}.”` :
-                `“${mentor.name}, come forward. You've shown us what a ${mentor.personality} cat can do and how much you know about ${lesson}. Guide ${apprentice.name} in training. ${example}”`;
+                `"${mentor.name}, step forward. You've shown us what ${article} ${mentor.personality} cat is capable of and your depth of knowledge about ${lesson}. Guide ${apprentice.name} in training. ${example}"`;
         const near = mentor && mentor !== speaker ? `${mentor.name} stepped forward.` : "";
         const salute = mentor && !mentor.quarantined && !apprentice.quarantined
             ? `${mentor.name} touched noses with ${apprentice.name}. ` : "";
@@ -4483,17 +6763,20 @@
         };
     }
 
-    function recordApprenticeCeremony(promotions) {
+    function recordApprenticeCeremony(promotions, presidingCat) {
         const living = promotions.filter(({ apprentice }) => apprentice.alive);
         if (!living.length) return;
         const cats = livingCats();
-        const speaker = cats.find(cat => cat.rank === "Leader") ?? cats.find(cat => cat.rank === "Deputy") ??
-            living.find(({ mentor }) => mentor?.alive)?.mentor;
+        const speaker = presidingCat === undefined ? cats.find(cat => cat.rank === "Leader" && canLeadMeeting(cat)) ??
+            cats.find(cat => cat.rank === "Deputy" && !cat.quarantined && cat.health > 20) ??
+            living.find(({ mentor }) => mentor?.alive && !mentor.quarantined)?.mentor : presidingCat;
         const names = new Intl.ListFormat("en").format(living.map(({ kitName }) => kitName));
         const meeting = speaker ? `${speaker.name} called the Clan together to name ${names}.` :
             `The Clan gathered to name ${names}.`;
         const apprentices = living.map(({ apprentice, kitName, mentor }) =>
             apprenticeCeremonyEntry(apprentice, kitName, speaker, mentor?.alive ? mentor : null, cats));
+        const mentors = new Set(living.map(({ mentor }) => mentor).filter(mentor => mentor?.alive));
+        for (const mentor of mentors) mentor.respect = Math.min(100, (mentor.respect ?? 50) + 2);
         const cheers = living.map(({ apprentice }) => `${apprentice.name}! ${apprentice.name}!`).join(" ");
         const welcome = `The Clan called out, "${cheers}"`;
         const description = [meeting, ...apprentices.flatMap(entry => [entry.naming, entry.charge, entry.salute]), welcome]
@@ -4576,7 +6859,7 @@
         return true;
     }
 
-    function advanceMoon(promotions) {
+    function advanceMoon(promotions, awaitLeaderCeremony) {
         livingCats().forEach(c => {
             // Dead cats don't age.
             if (!c.alive) return;
@@ -4584,7 +6867,7 @@
             // Age the cat by one moon.
             c.age += 1;
 
-            if (!promoteKit(c, promotions)) updateCatName(c);
+            if (!(awaitLeaderCeremony && c.rank === "Kit" && c.age >= 6) && !promoteKit(c, promotions)) updateCatName(c);
         });
 
         // Check after every cat has aged so results do not depend on roster order.
@@ -4599,6 +6882,7 @@
     function updateCatName(cat) {
         // Keep established names for adult ranks.
         if (
+            cat.rank === "Prisoner" ||
             cat.rank === "Warrior" ||
             cat.rank === "Queen" ||
             cat.rank === "Deputy" ||
@@ -4612,7 +6896,7 @@
         // Remove only an age-based suffix.
         const prefix = cat.name.replace(/(kit|paw)$/i, "");
 
-        cat.name = `${prefix}${cat.age < 6 ? "kit" : "paw"}`;
+        cat.name = `${prefix}${cat.rank === "Kit" ? "kit" : "paw"}`;
     }
 
     function learnAboutOutsideTie(mate, partner, lead) {
@@ -4632,7 +6916,7 @@
     }
 
     function tryGenerateGossip(cat, other) {
-        if (DeathberryIncidents.share(cat, other) || DeathberryIncidents.share(other, cat)) return "";
+        if (ClanIncidents.share(cat, other) || ClanIncidents.share(other, cat)) return "";
         const thirdCats = livingCats().filter(candidate =>
             candidate.id !== cat.id &&
             candidate.id !== other.id
@@ -4874,10 +7158,27 @@
         return true;
     }
 
+    function campWeatherDefault(spell) {
+        if (spell.id === "thunderstorm") return "evacuate_storm";
+        if (spell.id === "rain") return "move_supplies";
+        if (spell.id === "frost") return state.prey < expectedMeals() ? "hunt" :
+            ClanHerbs.total(state.herbInventory) < 4 ? "gather" : "shelter";
+    }
+
+    function weatherDisasterAlreadyPlanned(spell) {
+        return spell && ["rain", "thunderstorm"].includes(spell.id) &&
+            state.disaster?.weatherStart === spell.startsDay;
+    }
+
     function findWeatherStory(cats) {
         const spell = state.weather?.spell;
-        if (!spell || spell.sceneResolved || spell.endsDay < state.day) return null;
-        const actor = cats.find(cat => cat.id === state.playerCatId && cat.age >= 6) ??
+        if (!spell || spell.sceneResolved || spell.endsDay < state.day ||
+            weatherDisasterAlreadyPlanned(spell)) return null;
+        const campDefault = campWeatherDefault(spell);
+        const commander = campDefault ? weatherCommander() : null;
+        if (campDefault && !commander) return null;
+        const player = cats.find(cat => cat.id === state.playerCatId && canAdviseOnWeather(cat));
+        const actor = player ?? commander ??
             cats.find(cat => cat.rank === "Leader") ?? cats.find(cat => cat.age >= 6);
         if (!actor) return null;
 
@@ -4888,27 +7189,21 @@
             const opening = approaching
                 ? "Angry, dark clouds cover the sky above camp, threatening a downpour. Nearby, thunder can be heard."
                 : "A peal of thunder cracks above the camp, reverberating through the dens and causing a clanmate to yelp in surprise. After a heartbeat, drops of rain begin to steadily come down.";
-            const danger = state.disaster?.weatherStart === spell.startsDay
-                ? "The river is quickly rising. There is enough time to evacuate the Clan or secure its supplies."
-                : "The Clan has time to move to higher ground or secure its supplies.";
-            description = `${opening} ${danger}`;
+            description = `${opening} The Clan has time to move to higher ground or secure its supplies.`;
             options = [
                 ["evacuate_storm", "Get the Clan to higher ground"],
                 ["move_supplies", "Carry the prey and bedding above the flood line"]
             ];
-            npcChoice = "evacuate_storm";
         } else if (spell.id === "rain") {
             title = "The Rising Bend";
             description = spell.startsDay > state.day
                 ? "Rain clouds gather over Glassriver Bend. There is still time to carry the Clan's supplies above the flood line."
                 : "Glassriver Bend is rising above its banks. The Clan can still carry its supplies above the flood line.";
             options = [["move_supplies", "Move the prey and bedding to higher ground"], ["wait", "Leave the supplies where they are"]];
-            npcChoice = "move_supplies";
         } else if (spell.id === "frost") {
             title = spell.startsDay > state.day ? "Before the First Frost" : "The First Frost";
             description = "The air has turned crisp and cold. The Clan still has time to prepare, but must choose a task to prioritize.";
             options = [["gather", "Gather extra herbs"], ["hunt", "Bring in extra prey"], ["shelter", "Reinforce the nursery and dens"]];
-            npcChoice = state.prey < expectedMeals() ? "hunt" : ClanHerbs.total(state.herbInventory) < 4 ? "gather" : "shelter";
         } else if (spell.startsDay > state.day) {
             return null;
         } else if (spell.id === "heat") {
@@ -4934,8 +7229,18 @@
             return null;
         }
 
+        if (commander) {
+            npcChoice = campDefault;
+            options = weatherResponseChoices(options, commander, player);
+            if (player && player !== commander) description += " {commander} asks what you think the Clan should do.";
+            if (commandsWeatherResponse(commander, player)) {
+                const choices = options.map(([id, text]) => ({ id, text }));
+                spell.commandAdvice = getLeaderAdvice(commander, choices, spell.commandAdvice);
+                description += leaderAdviceText(spell.commandAdvice, choices);
+            }
+        }
         return {
-            participants: recipient ? { actor, recipient } : { actor },
+            participants: commander && commander !== actor ? { actor, commander } : recipient ? { actor, recipient } : { actor },
             event: {
                 id: `weather_${spell.id}`, title, description, decisionMaker: "actor", npcChoice,
                 choices: options.map(([id, text]) => ({
@@ -4947,36 +7252,39 @@
 
     function resolveWeatherChoice({ action, spellStart }, { actor, recipient }) {
         const spell = state.weather?.spell;
-        if (spell?.startsDay !== spellStart || spell.sceneResolved) return;
+        if (!spell || spell.startsDay !== spellStart || spell.sceneResolved || weatherDisasterAlreadyPlanned(spell)) return;
+        const campDefault = campWeatherDefault(spell);
+        const commander = campDefault ? weatherCommander() : null;
+        if (campDefault && !commander) return;
+        const adviser = actor === playerCat() && canAdviseOnWeather(actor) ? actor : null;
+        let reaction;
+        if (commander) ({ action, reaction } = decideWeatherResponse(commander, adviser, action, campDefault));
         spell.sceneResolved = true;
         let outcome;
         switch (action) {
             case "evacuate_storm": {
-                const flood = state.disaster;
-                const pendingFlood = flood?.weatherStart === spell.startsDay && flood.day > state.day;
-                if (pendingFlood) flood.warnClan = true;
-                outcome = `${actor.name} led the clan to high ground to wait out the thunderstorm.`;
+                outcome = `${commander.name} led the Clan to high ground to wait out the thunderstorm.`;
                 break;
             }
             case "move_supplies":
                 state.floodSuppliesSafeUntil = spell.endsDay + 2;
-                actor.energy = Math.max(0, actor.energy - 5);
-                outcome = `${actor.name} moved the prey and bedding above the flood line.`;
+                commander.energy = Math.max(0, commander.energy - 5);
+                outcome = `${commander.name} ordered the Clan to move the prey and bedding above the flood line.`;
                 break;
             case "gather": {
                 const stock = state.herbInventory;
                 const herb = [...ClanHerbs.medicinal].sort((a, b) => ClanHerbs.count(stock, a) - ClanHerbs.count(stock, b))[0];
                 stock[herb.id] = ClanHerbs.count(stock, herb) + 2;
-                outcome = `${actor.name} helped add 2 × ${herb.name} to the den before the frost.`;
+                outcome = `${commander.name} sent cats to gather herbs. They added 2 × ${herb.name} to the den before the frost.`;
                 break;
             }
             case "hunt":
                 state.prey += 3;
-                outcome = `${actor.name} helped bring in three prey before the frost.`;
+                outcome = `${commander.name} sent cats hunting. They brought in three prey before the frost.`;
                 break;
             case "shelter":
                 state.nurseryShelterUntil = state.weather.seasonStart + ClanWeather.DAYS_PER_SEASON * 2 - 1;
-                outcome = `${actor.name} helped reinforce the dens. Cats will have more warm, sheltered space during Leaf-bare snow.`;
+                outcome = `${commander.name} ordered the Clan to reinforce the dens. Cats will have more warm, sheltered space during Leaf-bare snow.`;
                 break;
             case "share_shade":
             case "give_shade": {
@@ -5003,9 +7311,14 @@
                 break;
             }
             default:
-                outcome = `${actor.name} decided to leave the supplies in camp.`;
+                outcome = `${commander.name} decided to leave the supplies in camp.`;
         }
-        recordCatEvent(`weather_${spell.id}`, recipient ? [actor, recipient] : [actor], {
+        if (commander && commandsWeatherResponse(commander, adviser)) {
+            const response = respondToLeaderAdvice(commander, spell.commandAdvice, action);
+            if (response) outcome += ` ${response}`;
+        }
+        if (reaction) outcome = `${reaction} ${outcome}`;
+        recordCatEvent(`weather_${spell.id}`, [...new Set([commander ?? actor, adviser, recipient].filter(Boolean))], {
             description: outcome, importance: 3
         });
         return outcome;
@@ -5057,30 +7370,253 @@
         state.lastDeathberryDiscoveryDay = state.day;
         state.pendingDeathberryDiscovery = { healerId: healer.id };
         StoryEvents.recordEvent({ id: "deathberry_discovery" });
-        return showDeathberryDiscovery();
+        return true;
+    }
+
+    function prepareDailyStory() {
+        const storyCats = livingCats().filter(cat => !cat.quarantined && cat.rank !== "Prisoner");
+        const ordinaryStorySlot = StoryEvents.canTriggerEvent();
+        const weatherStory = ordinaryStorySlot && findWeatherStory(storyCats);
+        if (!ordinaryStorySlot && !weatherStory) return;
+        if (!weatherStory && tryDeathberryDiscovery()) return;
+
+        const admirerEvent = ordinaryStorySlot && StoryEvents.events.find(event => event.id === "known_admirer");
+        const admirerParticipants = admirerEvent
+            ? StoryEvents.selectParticipants(admirerEvent, storyCats, state.playerCatId)
+            : null;
+        const priorityStory = weatherStory ||
+            StoryEvents.findMateConflict(storyCats) ||
+            StoryEvents.findRescueThanks(storyCats) ||
+            StoryEvents.findFriendshipReassessment(storyCats, state.playerCatId) ||
+            (ordinaryStorySlot && GrowingUp.findStory(storyCats)) ||
+            StoryEvents.findClanReconciliation(storyCats, state.playerCatId) ||
+            (chance(.15) && StoryEvents.findMutualConfession(storyCats, state.playerCatId)) ||
+            (admirerParticipants && { event: admirerEvent, participants: admirerParticipants }) ||
+            ClanQuirks.findStory(storyCats) ||
+            (chance(.30) && StoryEvents.findApprenticeStory(storyCats, state.playerCatId)) ||
+            (chance(.20) && StoryEvents.findClanFight(storyCats, state.playerCatId)) ||
+            (chance(.35) && StoryEvents.findClanArgument(storyCats, state.playerCatId)) ||
+            (chance(.24) && StoryEvents.findDisciplineStory(storyCats, state.playerCatId));
+        if (!priorityStory && !StoryEvents.shouldTriggerEvent()) return;
+
+        const availableEvents = StoryEvents.events.filter(event =>
+            event.id !== "known_admirer" && !StoryEvents.isEventOnCooldown(event));
+        let event = priorityStory?.event || StoryEvents.getRandomEvent(availableEvents);
+        if (!event) return;
+
+        const rescue = event.id === "broken_ground";
+        const candidates = rescue ? storyCats.filter(canPatrol) : storyCats;
+        const participants = priorityStory?.participants ||
+            StoryEvents.selectParticipants(event, candidates, state.playerCatId);
+        if (!participants) return;
+
+        if (rescue) event = StoryEvents.buildBrokenGround(event, participants, candidates);
+        if (event.id === "abandoned_kit" && participants.patrol.id === state.playerCatId &&
+            ClanAdoptions.canParent(participants.patrol)) {
+            event = StoryEvents.offerRescuerAdoption(event);
+        }
+
+        CatConditions.recordContact(Object.values(participants).filter(Boolean), "conversation", state.day);
+        StoryEvents.recordEvent(event);
+        if (!event.private) {
+            logEvent("story", `${event.title}: ${StoryEvents.formatText(event.description, participants)}`);
+        }
+
+        if (StoryEvents.involvesPlayer(participants, state.playerCatId)) {
+            state.pendingDailyStory = {
+                event,
+                participantIds: Object.fromEntries(Object.entries(participants).map(([role, cat]) => [role, cat?.id]))
+            };
+        } else if (event.dialogue) {
+            StoryEvents.runNpcDialogue(event, participants, choice => {
+                const outcome = applyStoryChoice(choice, participants) || choice.outcome || choice.text ||
+                    "The event came to an end.";
+                logEvent("story", `${event.title} — ${outcome}`);
+            });
+        } else {
+            const selectedChoice = event.choices.find(choice => choice.id === event.npcChoice) ?? pick(event.choices);
+            const { choice, participants: choiceParticipants } =
+                StoryEvents.resolveChoiceParticipants(event, selectedChoice, participants);
+            StoryEvents.recordEventParticipants(event, choiceParticipants);
+            const outcome = StoryEvents.formatText(
+                applyStoryChoice(choice, choiceParticipants) || choice.outcome || choice.text, choiceParticipants
+            );
+            const cue = event.private ? "" : StoryEvents.eventCue(choiceParticipants);
+            logEvent("story", `${event.title} - ${[cue, outcome].filter(Boolean).join(" ")}`);
+        }
+    }
+
+    function showDailyStory() {
+        const pending = state.pendingDailyStory;
+        if (!pending) return false;
+
+        const { participantIds } = pending;
+        let { event } = pending;
+        let participants = Object.fromEntries(Object.entries(participantIds).map(([role, id]) => [role, getCat(id)]));
+        const spell = state.weather?.spell;
+        const campWeather = ["weather_thunderstorm", "weather_rain", "weather_frost"].includes(event.id);
+        let superseded = event.id === "wildfire_warning";
+        if (campWeather) {
+            const savedStart = event.choices?.[0]?.effects?.find(effect => effect.type === "weather_choice")?.spellStart;
+            const rebuilt = spell && event.id === `weather_${spell.id}` && (savedStart == null || savedStart === spell.startsDay) &&
+                findWeatherStory(livingCats().filter(cat => !cat.quarantined && cat.rank !== "Prisoner"));
+            if (rebuilt) ({ event, participants } = rebuilt);
+            else superseded = true;
+        }
+        if (superseded || (!campWeather && Object.entries(participantIds).some(([role, id]) => id && !participants[role])) ||
+            !StoryEvents.involvesPlayer(participants, state.playerCatId)) {
+            delete state.pendingDailyStory;
+            saveGame(false);
+            return false;
+        }
+
+        if (event.id === "clan_fight" && participants.instigator && participants.other) {
+            if ([participants.instigator, participants.other].some(cat => cat.rank === "Prisoner") ||
+                ClanDiscipline.separated(state, participants.instigator, participants.other)) {
+                delete state.pendingDailyStory;
+                saveGame(false);
+                return false;
+            }
+            event = StoryEvents.buildClanFight(participants.instigator, participants.other, state.playerCatId).event;
+        }
+        if (event.id?.startsWith("discipline_") && participants.actor &&
+            ClanDiscipline.supervisedKit(participants.actor, state.day)) {
+            delete state.pendingDailyStory;
+            saveGame(false);
+            return false;
+        }
+        if (event.choices?.some(choice => choice.effects?.some(effect => effect.type === "apprentice_bond"))) {
+            event = { ...event, decisionMaker: participants.partner?.id === state.playerCatId ? "partner" : "apprentice" };
+        }
+        StoryEvents.showStoryEvent(event, participants, (choice, choiceParticipants) => {
+            const outcome = StoryEvents.formatText(
+                applyStoryChoice(choice, choiceParticipants) || choice.outcome || choice.text ||
+                    "The event came to an end.", choiceParticipants
+            );
+            delete state.pendingDailyStory;
+            if (!event.private) logEvent("story", `${event.title} - ${outcome}`);
+            saveGame(false);
+            render();
+            showNotice(outcome);
+        });
+        return !$("questCard").hidden;
+    }
+
+    function showPendingDayEvents() {
+        if (!$("questCard").hidden) return true;
+        if (state.clanExtinct) return false;
+        const giftReveal = state.giftStory?.stage === "reveal" && state.giftStory.nextDay <= state.day;
+        return showBorderRecovery() || showBorderRecruitment() ||
+            showDeathberryDiscovery() || showVigil() || showApprenticeCeremony() ||
+            (giftReveal && advanceGiftStory() && !$("questCard").hidden) ||
+            showMedicineDream() || showDisasterPlan() || ClanIncidents.showNightmare() || showNurseryMentorRequest() ||
+            ClanIncidents.advance() || ClanIncidents.showPatrolConflict() || advanceDiscipline() || showDailyStory();
+    }
+
+    function runCampFlavorEvent() {
+        if (!chance(.55)) return;
+        const living = livingCats().filter(cat => cat.rank !== "Prisoner");
+        if (!living.length) return;
+        const c = pick(living);
+        const campEvents = [
+            `${c.name} found a feather and tucked it beside ${CatPronouns.get(c).possessive} nest.`,
+            `${c.name} watched the tree line for a long while, listening to the wind.`,
+            `${c.name} helped tidy the shared nests before the evening chill.`,
+            `${c.name} returned from a short wander with burrs caught in ${CatPronouns.get(c).possessive} fur.`,
+            `${c.name} shared a patch of sun with a clanmate outside ${CatPronouns.get(c).possessive} usual circle.`
+        ].map(text => ({ text }));
+        const kits = living.filter(cat => cat.rank === "Kit" && !cat.quarantined);
+        const playmates = living.filter(cat => cat.rank !== "Kit" && !cat.quarantined);
+        if (kits.length && playmates.length) {
+            const kit = pick(kits);
+            const playmate = pick(playmates);
+            campEvents.push({
+                text: `${playmate.name} batted a moss ball around for ${kit.name} outside the nursery.`,
+                participants: [playmate, kit]
+            });
+        }
+        if (kits.length > 1) {
+            const groupSize = rand(2, Math.min(3, kits.length));
+            const group = Array.from({ length: groupSize }, () =>
+                kits.splice(rand(0, kits.length - 1), 1)[0]);
+            const [leader, deputy, healer] = group;
+            const names = new Intl.ListFormat("en").format(group.map(kit => kit.name));
+            const medicineCat = healer
+                ? `${healer.name} played medicine cat, treating imaginary scrapes with bits of moss from ${CatPronouns.get(healer).possessive} nest.`
+                : "They appointed a pinecone as their medicine cat.";
+            campEvents.push(
+                {
+                    text: `${leader.name} pretended to be Clan leader, naming ${deputy.name} ${CatPronouns.get(leader).possessive} deputy. ${medicineCat}`,
+                    participants: group
+                },
+                {
+                    text: `${names} hid burdock burrs in the apprentices' bedding. Their inability to stifle their giggling made it obvious who the culprits were.`,
+                    participants: group, misconduct: true
+                }
+            );
+            const adults = playmates.filter(cat => cat.age >= 12);
+            if (adults.length) {
+                const adult = pick(adults);
+                campEvents.push({
+                    text: `${names} trailed ${adult.name} around camp, trying to match every pawstep and mannerism.`,
+                    participants: [...group, adult]
+                });
+            }
+        }
+
+        const event = pick(campEvents.filter(entry => !entry.misconduct || entry.participants.every(cat => {
+            if (cat.id === state.playerCatId || ClanDiscipline.supervisedKit(cat, state.day)) return false;
+            const willingness = ClanDiscipline.aggression(cat, state.day);
+            return willingness >= 1 || chance(willingness);
+        })));
+        if (event.misconduct) {
+            for (const cat of event.participants) recordCampMisconduct(cat, "prank");
+        }
+        if (event.participants) Relationships.strengthenSharedBonds(event.participants);
+        logEvent("camp", event.text);
     }
 
     function autonomousDay() {
-        if (showDeathberryDiscovery()) return;
-        if (showVigil()) return;
-        if (showApprenticeCeremony()) return;
-        if (state.medicineDream && showMedicineDream()) return;
-        if ($("questCard").hidden && DeathberryIncidents.showNightmare()) return;
-        if (DeathberryIncidents.advance()) return;
+        if (state.clanExtinct || showPendingDayEvents()) return;
+        const presidingLeader = currentLeader();
+        if (presidingLeader && presidingLeader === playerCat()) {
+            const ceremony = performLeaderCeremonies(presidingLeader, true);
+            if (ceremony) {
+                saveGame(false);
+                render();
+                if (showApprenticeCeremony()) return;
+            }
+        }
         // Advance daily clock
         state.day++;
         if ((state.day - 1) % ClanWeather.DAYS_PER_SEASON === 0) {
             state.seasonIndex = (state.seasonIndex + 1) % SEASONS.length;
             logEvent("season", `${seasonName()} arrived.`);
         }
+        ClanIncidents.advancePrisonSentences();
+        for (const cat of livingCats()) {
+            const discipline = cat.discipline;
+            if (!(discipline?.chores > 0) || cat.quarantined || cat.rank === "Prisoner" ||
+                CatConditions.duty(cat, state.day) === "rest" || cat.health < 35 || cat.energy < 20) continue;
+            discipline.chores--;
+            discipline.lastChoreDay = state.day;
+            cat.energy = Math.max(0, cat.energy - (cat.rank === "Elder" || cat.rank === "Kit" ? 2 : 4));
+            logEvent("discipline", `${cat.name} sorted bedding in camp as part of a probationary sentence.`);
+        }
+        for (const cat of livingCats()) {
+            if (ClanDiscipline.releaseKitSupervision(state, cat)) {
+                logEvent("discipline", `${cat.name} earned an early end to nursery supervision after two weeks without another incident.`);
+            }
+        }
+        ClanSocial.advanceGrudges();
         ClanWeather.advance(state, seasonName(), rand, logEvent);
         scheduleWeatherFlood();
         scheduleHeatWildfire();
         ClanQuirks.daily();
         const disasterOutcome = resolveDisaster();
         const medicineDuty = runMedicineCatDay();
-        CatConditions.advanceDay(livingCats(), state.day, logEvent, (cat, description) => {
-            rememberEvent(cat, "healed_with_a_limp", { importance: 4, description });
+        CatConditions.advanceDay(livingCats(), state.day, logEvent, (cat, event, description) => {
+            rememberEvent(cat, event, { importance: 4, description });
         }, recordDeath, ClanWeather.exposureMultiplier(state, seasonName()));
         const footprintsOutcomes = resolvePendingFootprints();
         const cats = livingCats();
@@ -5097,10 +7633,11 @@
         });
 
         const promotions = [];
+        const awaitLeaderCeremony = currentLeader() === playerCat() && canLeadMeeting(playerCat());
         if (state.dayOfMoon >= DAYS_PER_MOON) {
             state.dayOfMoon = 0;
             state.moon += 1;
-            advanceMoon(promotions);
+            advanceMoon(promotions, awaitLeaderCeremony);
         }
 
         for (const c of cats) {
@@ -5110,7 +7647,9 @@
             c.hunger = clamp(c.hunger + rand(10, 18), 0, 100);
         }
 
-        const hungry = cats.filter(cat => cat.hunger > 35).sort((a, b) => b.hunger - a.hunger || a.health - b.health);
+        const hungry = cats.filter(cat => cat.hunger > 35).sort((a, b) =>
+            feedingUrgency(b) - feedingUrgency(a) || b.hunger - a.hunger || a.health - b.health);
+        const shortHunter = runReliefHunt(cats, hungry, medicineDuty);
         const meals = hungry.slice(0, state.prey);
         state.prey -= meals.length;
         for (const cat of meals) cat.hunger = Math.max(0, cat.hunger - rand(20, 40));
@@ -5127,9 +7666,10 @@
                 c.health = clamp(c.health + rand(1, 4), 0, 100);
             }
 
-            promoteKit(c, promotions);
+            if (!awaitLeaderCeremony && c.health > 0) promoteKit(c, promotions);
 
-            if (c.health > 0 && ApprenticeExams.isCandidate(c) && c.warriorExam?.promoteDay <= state.day) {
+            if (!awaitLeaderCeremony && c.health > 0 && ApprenticeExams.isCandidate(c) &&
+                c.age >= ClanDiscipline.progressAge(c) && c.warriorExam?.promoteDay <= state.day) {
                 graduateApprentice(c);
             }
 
@@ -5145,6 +7685,7 @@
 
         deliverPregnancies();
         resolveLeadershipVacancy();
+        advanceLeadership();
         recordApprenticeCeremony(promotions);
         advanceMedicineExams();
         const examResults = ApprenticeExams.run({
@@ -5152,16 +7693,19 @@
             addPrey: amount => { state.prey += amount; },
             remember: rememberEvent, log: logEvent,
             recordContact: cats => CatConditions.recordContact(cats, "patrol", state.day),
-            highWater: ["rain", "thunderstorm"].includes(ClanWeather.active(state))
+            highWater: riverHasHighWater()
         });
         for (const { cat } of examResults) {
+            if (cat.id !== state.playerCatId) ApprenticeExams.startPracticeGoal(cat);
+            else delete cat.examPracticeGoal;
             if (cat.warriorExam.retryDay) GrowingUp.examFailed(cat);
         }
-        const huntingPatrol = new Set(runNpcLeaderDay());
-        ClanSocial.daily(new Set([...huntingPatrol, ...livingCats().filter(cat => medicineDuty.has(cat.id))]));
+        const huntingPatrol = new Set(runNpcLeaderDay(shortHunter));
+        if (shortHunter) huntingPatrol.add(shortHunter);
+        const onDuty = new Set([...huntingPatrol, ...livingCats().filter(cat => medicineDuty.has(cat.id) || ClanDiscipline.hasChores(cat, state.day))]);
+        ClanSocial.daily(onDuty);
         for (const cat of livingCats()) {
-            if (cat.id !== state.playerCatId && !huntingPatrol.has(cat) &&
-                (!medicineDuty.has(cat.id) || cat.quarantined)) {
+            if (cat.id !== state.playerCatId && cat.rank !== "Prisoner" && (!onDuty.has(cat) || cat.quarantined)) {
                 window.NPC.performNpcActivity(cat);
                 if (cat.health <= 0) {
                     recordDeath(cat, `${cat.name} died after ${CatPronouns.get(cat).possessive} health failed.`);
@@ -5171,230 +7715,25 @@
 
         resolveLeadershipVacancy();
         // Give an apprentice a chance to train each day
-        apprenticeTrainingEvent();
+        apprenticeTrainingEvent(onDuty);
         updateFamilies();
         GrowingUp.daily(livingCats());
-        const clanmateNotices = StoryEvents.advanceClanmateCallbacks();
-        const giftStoryActive = advanceGiftStory();
-        const dreamActive = !giftStoryActive && (rollMedicineDream() ||
-            ($("questCard").hidden && DeathberryIncidents.showNightmare()));
+        const clanmateNotices = [...StoryEvents.advanceClanmateCallbacks(), ...advanceNurseryMentorRequests()];
+        ClanSocial.validateMentorshipGoals(livingCats());
+        if (state.giftStory?.stage === "rumor") advanceGiftStory();
+        rollMedicineDream();
+        rollLeaderDream();
 
-        // Small spontaneous camp events.
-        if (chance(.55)) {
-            const living = livingCats();
-            const c = living.length ? pick(living) : null;
-
-            if (c) {
-                const campEvents = [
-                    `${c.name} found a feather and tucked it beside ${CatPronouns.get(c).possessive} nest.`,
-                    `${c.name} watched the tree line for a long while, listening to the wind.`,
-                    `${c.name} helped tidy the shared nests before the evening chill.`,
-                    `${c.name} returned from a short wander with burrs caught in ${CatPronouns.get(c).possessive} fur.`,
-                    `${c.name} shared a patch of sun with a clanmate outside ${CatPronouns.get(c).possessive} usual circle.`
-                ].map(text => ({ text }));
-                const kits = living.filter(cat => cat.age < 6 && !cat.quarantined);
-                const playmates = living.filter(cat => cat.age > 6 && !cat.quarantined);
-                if (kits.length && playmates.length) {
-                    const kit = pick(kits);
-                    const playmate = pick(playmates);
-                    campEvents.push({
-                        text: `${playmate.name} batted a moss ball around for ${kit.name} outside the nursery.`,
-                        participants: [playmate, kit]
-                    });
-                }
-                if (kits.length > 1) {
-                    const groupSize = rand(2, Math.min(3, kits.length));
-                    const group = Array.from({ length: groupSize }, () =>
-                        kits.splice(rand(0, kits.length - 1), 1)[0]);
-                    const [leader, deputy, healer] = group;
-                    const names = new Intl.ListFormat("en").format(group.map(kit => kit.name));
-                    const medicineCat = healer
-                        ? `${healer.name} played medicine cat, treating imaginary scrapes with bits of moss from ${CatPronouns.get(healer).possessive} nest.`
-                        : "They appointed a pinecone as their medicine cat.";
-                    campEvents.push(
-                        {
-                            text: `${leader.name} pretended to be Clan leader, naming ${deputy.name} ${CatPronouns.get(leader).possessive} deputy. ${medicineCat}`,
-                            participants: group
-                        },
-                        {
-                            text: `${names} hid burdock burrs in the apprentices' bedding. Their inability to stifle their giggling made it obvious who the culprits were.`,
-                            participants: group
-                        }
-                    );
-                    const adults = playmates.filter(cat => cat.age >= 12);
-                    if (adults.length) {
-                        const adult = pick(adults);
-                        campEvents.push({
-                            text: `${names} trailed ${adult.name} around camp, trying to match every pawstep and mannerism.`,
-                            participants: [...group, adult]
-                        });
-                    }
-                }
-
-                const event = pick(campEvents);
-                if (event.participants) Relationships.strengthenSharedBonds(event.participants);
-                logEvent("camp", event.text);
-            }
-        }
+        runCampFlavorEvent();
 
         if (state.prey < 5 && chance(.45)) {
             logEvent("clan", "Several cats have begun to worry about the shrinking prey stores.");
         }
 
-        showApprenticeCeremony();
-        const storyCats = livingCats().filter(cat => !cat.quarantined);
-        const ordinaryStorySlot = $("questCard").hidden && !giftStoryActive && !dreamActive && window.StoryEvents?.canTriggerEvent();
-        const imminentFlood = state.disaster?.weatherStart === state.weather?.spell?.startsDay &&
-            state.disaster?.day === state.day + 1;
-        const wildfireWarning = $("questCard").hidden && findWildfireWarning(storyCats);
-        const weatherStory = wildfireWarning || ((ordinaryStorySlot || (imminentFlood && $("questCard").hidden)) &&
-            findWeatherStory(storyCats));
-        const discoveryActive = ordinaryStorySlot && !weatherStory && tryDeathberryDiscovery();
-        const canRunStory = !discoveryActive && (ordinaryStorySlot || Boolean(weatherStory));
-        const admirerEvent = canRunStory && ordinaryStorySlot && StoryEvents.events.find(event => event.id === "known_admirer");
-        const admirerParticipants = admirerEvent
-            ? StoryEvents.selectParticipants(admirerEvent, storyCats, state.playerCatId)
-            : null;
-        const priorityStory = canRunStory && (
-            weatherStory ||
-            StoryEvents.findMateConflict(storyCats) ||
-            StoryEvents.findRescueThanks(storyCats) ||
-            (ordinaryStorySlot && GrowingUp.findStory(storyCats)) ||
-            StoryEvents.findClanReconciliation(storyCats, state.playerCatId) ||
-            (chance(.15) && StoryEvents.findMutualConfession(storyCats, state.playerCatId)) ||
-            (admirerParticipants && { event: admirerEvent, participants: admirerParticipants }) ||
-            ClanQuirks.findStory(storyCats) ||
-            (chance(.30) && StoryEvents.findApprenticeStory(storyCats, state.playerCatId)) ||
-            (chance(.20) && StoryEvents.findClanFight(storyCats, state.playerCatId)) ||
-            (chance(.35) && StoryEvents.findClanArgument(storyCats, state.playerCatId))
-        );
-
-        if (canRunStory && (priorityStory || StoryEvents.shouldTriggerEvent())) {
-            // Only select events whose global cooldown has expired.
-            const availableEvents = StoryEvents.events.filter(
-                event => !StoryEvents.isEventOnCooldown(event)
-            );
-
-            let storyEvent = priorityStory?.event || StoryEvents.getRandomEvent(
-                availableEvents.filter(event => event.id !== "known_admirer")
-            );
-
-            if (storyEvent) {
-                const rescue = storyEvent.id === "broken_ground";
-                const candidates = rescue ? storyCats.filter(canPatrol) : storyCats;
-                const participants = priorityStory?.participants || StoryEvents.selectParticipants(
-                    storyEvent,
-                    candidates,
-                    state.playerCatId
-                );
-
-                if (participants) {
-                    if (rescue) storyEvent = StoryEvents.buildBrokenGround(storyEvent, participants, candidates);
-                    if (storyEvent.id === "abandoned_kit" && participants.patrol.id === state.playerCatId &&
-                        ClanAdoptions.canParent(participants.patrol)) {
-                        storyEvent = StoryEvents.offerRescuerAdoption(storyEvent);
-                    }
-                    CatConditions.recordContact(Object.values(participants).filter(Boolean), "conversation", state.day);
-                    // Record the event and start its global cooldown.
-                    StoryEvents.recordEvent(storyEvent);
-
-                    const playerInvolved = StoryEvents.involvesPlayer(
-                        participants,
-                        state.playerCatId
-                    );
-
-                    if (!storyEvent.private) {
-                        logEvent("story", `${storyEvent.title}: ${StoryEvents.formatText(storyEvent.description, participants)}`);
-                    }
-
-                    // Player participates in the event.
-                    if (playerInvolved) {
-
-                        StoryEvents.showStoryEvent(
-                            storyEvent,
-                            participants,
-                            (choice, eventParticipants) => {
-                                console.log("1. Player event callback reached:", choice);
-                                console.log("2. Participants:", eventParticipants);
-
-                                let resolvedOutcome;
-                                try {
-                                    resolvedOutcome = applyStoryChoice(choice, eventParticipants);
-                                    console.log("3. applyStoryChoice completed");
-                                } catch (error) {
-                                    console.error("ERROR in applyStoryChoice:", error);
-                                    return;
-                                }
-
-                                const rawOutcome =
-                                    resolvedOutcome || choice.outcome ||
-                                    choice.text ||
-                                    "The event came to an end.";
-
-                                const outcome = StoryEvents.formatText(
-                                    rawOutcome,
-                                    eventParticipants
-                                );
-
-                                console.log("4. Outcome:", outcome);
-
-                                if (!storyEvent.private) logEvent("story", `${storyEvent.title} - ${outcome}`);
-
-                                console.log("5. Chronicle log after logging:", state.log[0]);
-
-                                saveGame(false);
-                                render();
-                                showNotice(outcome);
-                            }
-                        );
-
-                        // NPCs participate in a branching dialogue event.
-                    } else if (storyEvent.dialogue) {
-                        StoryEvents.runNpcDialogue(
-                            storyEvent,
-                            participants,
-                            (result) => {
-                                const resolvedOutcome = applyStoryChoice(result, participants);
-
-                                const outcome =
-                                    resolvedOutcome || result.outcome ||
-                                    result.text ||
-                                    "The event came to an end.";
-
-                                logEvent(
-                                    "story",
-                                    `${storyEvent.title} — ${outcome}`
-                                );
-                            }
-                        );
-
-                        // NPCs participate in a regular event.
-                    } else {
-                        const selectedChoice = storyEvent.choices.find(choice => choice.id === storyEvent.npcChoice) ??
-                            pick(storyEvent.choices);
-                        const { choice, participants: choiceParticipants } =
-                            StoryEvents.resolveChoiceParticipants(storyEvent, selectedChoice, participants);
-
-                        StoryEvents.recordEventParticipants(storyEvent, choiceParticipants);
-
-                        const resolvedOutcome = applyStoryChoice(choice, choiceParticipants);
-
-                        const outcome = StoryEvents.formatText(
-                            resolvedOutcome || choice.outcome || choice.text,
-                            choiceParticipants
-                        );
-
-                        logEvent(
-                            "story",
-                            `${storyEvent.title} — ${outcome}`
-                        );
-                    }
-                }
-            }
-        }
-
-
-        if (!getCat(state.playerCatId)) {
+        checkBorderRecovery();
+        if (state.borderRecovery?.choosePov) {
+            state.playerCatId = null;
+        } else if (!getCat(state.playerCatId)) {
             state.playerCatId = livingCats()[0]?.id || null;
         }
 
@@ -5403,9 +7742,16 @@
         }
 
         if (!livingCats().length) {
-            logEvent("ending", "The camp has fallen silent. You can reset the prototype to begin a new clan.");
+            state.clanExtinct = true;
+            logEvent("ending", CLAN_ENDING);
+            saveGame(false);
+            render();
+            showNotice([disasterOutcome, ...footprintsOutcomes, CLAN_ENDING].filter(Boolean).join(" "));
+            return;
         }
 
+        if (!state.borderRecovery?.choosePov) prepareDailyStory();
+        showPendingDayEvents();
         saveGame(false);
         render();
 
@@ -5426,8 +7772,10 @@
             return;
         }
 
-        const mentors = livingCats().filter(c =>
-            c.id !== apprentice.id &&
+        const cats = livingCats();
+        const nursery = queenDutyCats(cats);
+        const mentors = cats.filter(c =>
+            c.id !== apprentice.id && !nursery.has(c) &&
             ["Warrior", "Leader", "Deputy"].includes(c.rank)
         );
 
@@ -5456,6 +7804,7 @@
         }
 
         apprentice.mentorId = mentor.id;
+        if (apprentice.nurseryMentorship?.originalMentorId === mentor.id) delete apprentice.nurseryMentorship;
         Relationships.refreshRivalries(livingCats(), clanHistoryCats(), state.day);
 
         logEvent(
@@ -5482,6 +7831,7 @@
 
     function recordMedicineExam(cat, supervisor, result) {
         const description = MedicineExams.finish(cat, supervisor, result, state.day);
+        if (result.passed) cat.respect = Math.min(100, (cat.respect ?? 50) + 4);
         rememberEvent(cat, "medicine_cat_exam", { description, importance: 3, participants: [supervisor.id] });
         logEvent("exam", description);
         if (!result.passed) GrowingUp.examFailed(cat);
@@ -5550,17 +7900,22 @@
         }
     }
 
-    function graduateApprentice(cat, escort = []) {
+    function graduateApprentice(cat, escort = [], ceremony) {
         const formerName = cat.name;
+        const mentor = getCat(cat.mentorId);
         cat.rank = cat.medicineTrack ? "Medicine Cat" : "Warrior";
         if (cat.medicineTrack || /paw$/i.test(cat.name)) {
             cat.name = `${cat.name.replace(/paw$/i, "")}${pick(NAMES.suffixes)}`;
         }
         if (cat.mentorId) cat.formerMentorId = cat.mentorId;
+        delete cat.nurseryMentorship;
         if (!cat.medicineTrack) delete cat.mentorId;
         delete cat.warriorExam;
+        delete cat.examPracticeGoal;
         delete cat.medicineExam;
+        ClanSocial.mentorGraduation(mentor, cat);
         if (cat.medicineTrack) {
+            adjustFaith(cat, 4);
             const companions = new Intl.ListFormat("en").format(escort.map(other => other.name));
             const visit = companions ? `went to Moonpool Hollow with ${companions}` : "went to Moonpool Hollow alone";
             const description = `${formerName} ${visit} and received the full medicine cat name ${cat.name}.`;
@@ -5570,7 +7925,12 @@
             return;
         }
         const newName = formerName === cat.name ? "" : `, and took the name ${cat.name}`;
-        logEvent("rank", `${formerName} completed ${CatPronouns.get(cat).possessive} training, became a ${cat.rank.toLowerCase()}${newName}.`);
+        const speaker = ceremony?.speaker;
+        const description = speaker ? `${speaker.name} called ${formerName} forward and named ${cat.name} a warrior${ceremony.honor ?
+            `, honoring ${CatPronouns.get(cat).possessive} ${ceremony.honor}` : ""}.` :
+            `${formerName} completed ${CatPronouns.get(cat).possessive} training, became a ${cat.rank.toLowerCase()}${newName}.`;
+        if (speaker) recordCatEvent("warrior_ceremony", [speaker, cat, mentor].filter(Boolean), { description, importance: 4 });
+        logEvent("rank", description);
         GrowingUp.graduated(cat);
     }
 
@@ -5578,6 +7938,10 @@
     function changeRank(id) {
         const c = getCat(id);
         if (!c) return;
+        if (c.rank === "Prisoner") {
+            showNotice(`${c.name} is confined to camp until Day ${c.prisonUntilDay}.`);
+            return;
+        }
         if (c.medicineExam?.promoteDay) {
             showNotice(`${c.name} is awaiting the naming ceremony at Moonpool Hollow.`);
             return;
@@ -5586,8 +7950,10 @@
         const player = playerCat();
         const canAppointDeputy = deputyCandidates(player).includes(c);
         const options = RANKS.filter(r =>
+            (c.rank !== "Kit" || c.age >= ClanDiscipline.progressAge(c) || r === "Kit") &&
             (c.rank !== "Apprentice" || r === "Apprentice") &&
             (r !== "Queen" || c.rank === "Queen") &&
+            (r !== "Leader" || c.rank === "Leader" || !currentLeader()) &&
             (r !== "Deputy" || c.rank === "Deputy" || canAppointDeputy) &&
             !(c.age < 6 && r !== "Kit") &&
             !(c.age >= 6 && c.age < 12 && !["Apprentice", "Kit"].includes(r))
@@ -5617,7 +7983,8 @@
             return;
         }
         if (normalized === "Deputy" && c.rank !== "Deputy") {
-            const message = appointDeputy(player, c);
+            if (!$("questCard").hidden) return;
+            const message = chooseDeputy(player, c);
             if (!message) return;
             saveGame(false);
             render();
@@ -5629,8 +7996,11 @@
             delete c.medicineTrack;
             delete c.mentorId;
             delete c.medicineExam;
+            delete c.nurseryMentorship;
         }
-        c.rank = normalized;
+        if (normalized !== "Apprentice") delete c.nurseryMentorship;
+        if (normalized === "Leader" && c.rank !== "Leader") installLeader(c);
+        else c.rank = normalized;
         updateQueenRanks();
         Relationships.refreshRivalries(livingCats(), clanHistoryCats(), state.day);
         logEvent("rank", `${c.name} is now recognized as ${c.rank.toLowerCase()}.`);
@@ -5687,9 +8057,12 @@
             if (!loaded || !Array.isArray(loaded.cats) || !loaded.version) {
                 return false;
             }
+            const previousVersion = loaded.version;
+            loaded.version = Math.max(previousVersion, SAVE_VERSION);
             loaded.predatorRisk ??= null;
             loaded.pendingFootprints ??= [];
             loaded.pendingVigils ??= [];
+            loaded.exiledCats ??= [];
             loaded.herbInventory = ClanHerbs.normalize(loaded.herbs ?? 3, loaded.herbInventory);
             delete loaded.herbs;
             loaded.medicineDream ??= null;
@@ -5711,6 +8084,15 @@
 
             // Fill in defaults for stats added in newer versions.
             historyCats.forEach(cat => {
+                if (previousVersion < 4 && cat.age < 6 && cat.adoptedDay == null && cat.parents?.length === 2) {
+                    // Biological litters in older saves recorded the birth parent first.
+                    cat.nursingParentId ??= cat.parents[0];
+                }
+                cat.senses = SensoryAccess.normalizeSenses(cat.senses);
+                if (!SensoryAccess.cueOptions(cat).includes(cat.preferredCue)) delete cat.preferredCue;
+                if (!PERSONALITIES.includes(cat.secondaryPersonality) || cat.secondaryPersonality === cat.personality) {
+                    cat.secondaryPersonality = null;
+                }
                 cat.fertility ??= rand(60, 90);
                 cat.lastBreedingAttemptDay ??= null;
                 if (cat.lastLitterDay == null) {
@@ -5776,6 +8158,16 @@
             updateQueenRanks();
             Relationships.migrateLegacyRivalries(historyCats, state.day);
             const cats = livingCats();
+            if (previousVersion < 6) Relationships.restoreFightGrudges(cats, state.day);
+            if (previousVersion < 7) {
+                // Older fights could report a fracture that the condition system refused to add.
+                for (const cat of cats) {
+                    if (cat.memories.some(memory => memory.event === "clan_fight" && memory.day === state.day &&
+                        memory.description?.includes(` ${cat.name} came away with a broken leg.`))) {
+                        CatConditions.add(cat, "brokenLeg", state.day, logEvent);
+                    }
+                }
+            }
             applyMedicineApprenticeLimit(cats);
             const livingIds = new Set(cats.map(cat => cat.id));
             const deathsById = new Map(archivedCats.map(cat => [cat.id, cat]));
@@ -5838,6 +8230,8 @@
 
         localStorage.removeItem(SAVE_KEY);
         selectedCatId = null;
+        clanProfileOpen = false;
+        profileView = {};
 
         initialState();
 
@@ -5851,9 +8245,16 @@
 
     function switchView(view) {
         selectedView = view;
+        if (view !== "clan") {
+            rosterPortraitObserver?.disconnect();
+            rosterPortraitObserver = undefined;
+        }
 
         document.querySelectorAll(".tab").forEach(b => {
-            b.classList.toggle("active", b.dataset.view === view);
+            const active = b.dataset.view === view;
+            b.classList.toggle("active", active);
+            if (active) b.setAttribute("aria-current", "page");
+            else b.removeAttribute("aria-current");
         });
 
         document.querySelectorAll(".view").forEach(v => {
@@ -5863,14 +8264,20 @@
         if (view === "clan") renderRoster();
         if (view === "breeding") renderBreeding();
         if (view === "territory") renderTerritory();
+        if (view === "medicine") renderMedicineDen();
         if (view === "starclan") renderStarClan();
     }
 
     function bindEvents() {
+        bindCreatorPersonalities();
         $("creatorForm").addEventListener("submit", createPlayerCat);
 
         document.querySelectorAll(".tab").forEach(b => {
-            b.addEventListener("click", () => switchView(b.dataset.view));
+            b.addEventListener("click", () => {
+                const view = b.dataset.view;
+                if (view === "clan" && selectedView === "clan") clanProfileOpen = false;
+                switchView(view);
+            });
         });
 
         document.querySelectorAll("[data-jump]").forEach(b => {
@@ -5881,8 +8288,10 @@
         $("foodForecast").addEventListener("click", () => switchView("territory"));
         $("campRestBtn").addEventListener("click", toggleCampRest);
         $("vigilBtn").addEventListener("click", showVigil);
+        $("leaderDuties").addEventListener("click", handleLeaderAction);
         $("appointDeputyBtn").addEventListener("click", () => {
-            const message = appointDeputy(playerCat(), getCat($("deputyCandidate").value));
+            if (!$("questCard").hidden) return;
+            const message = chooseDeputy(playerCat(), getCat($("deputyCandidate").value));
             if (!message) return;
             saveGame(false);
             render();
@@ -5900,7 +8309,14 @@
         $("parentB").addEventListener("change", updateBreedingPreview);
         $("breedBtn").addEventListener("click", breedLitter);
         $("trainBtn").addEventListener("click", trainPlayer);
-        $("socialBtn").addEventListener("click", socializePlayer);
+        $("socialBtn").addEventListener("click", chooseClanmate);
+        $("clanmatePickerForm").addEventListener("submit", event => {
+            event.preventDefault();
+            const clanmateId = $("clanmateChoice").value;
+            $("clanmatePicker").close();
+            socializePlayer(clanmateId);
+        });
+        $("clanmatePickerCancel").addEventListener("click", () => $("clanmatePicker").close());
         $("restBtn").addEventListener("click", restPlayer);
         $("saveBtn").addEventListener("click", () => saveGame(true));
         $("exportBtn").addEventListener("click", exportSave);
@@ -5914,6 +8330,22 @@
         });
 
         document.body.addEventListener("click", e => {
+            const patrolInvestigation = e.target.closest("[data-patrol-investigation]");
+            if (patrolInvestigation) {
+                if ($("questCard").hidden) {
+                    ClanIncidents.openPatrolInvestigation(playerCat(), patrolInvestigation.dataset.patrolInvestigation);
+                }
+                return;
+            }
+            if (e.target.closest("[data-patrol-confession]")) {
+                if ($("questCard").hidden && playerCat()) ClanIncidents.confessPatrolIncident(playerCat());
+                return;
+            }
+            const familyAction = e.target.closest("[data-family-planning]");
+            if (familyAction) {
+                handleFamilyPlanning(familyAction.dataset.familyPlanning, familyAction.dataset.mate);
+                return;
+            }
             const adoption = e.target.closest("#discussAdoption, #adoptRescuedKit");
             if (adoption) {
                 discussAdoption(adoption.id === "adoptRescuedKit");
@@ -5925,7 +8357,7 @@
             }
             const clanmate = e.target.closest("[data-spend-time]");
             if (clanmate) {
-                socializePlayer(clanmate.dataset.spendTime);
+                socializePlayer(clanmate.dataset.spendTime, true);
                 return;
             }
             const shortHuntButton = e.target.closest("[data-short-hunt]");
@@ -5962,20 +8394,27 @@
                 return;
             }
 
-            const select = e.target.closest("[data-select-cat]");
-
-            if (select) {
-                selectedCatId = select.dataset.selectCat;
-                switchView("clan");
+            if (e.target.closest("[data-profile-back]")) {
+                clanProfileOpen = false;
                 renderRoster();
-                renderCamp();
+                const cards = Array.from($("catRoster").querySelectorAll("[data-select-cat]"));
+                const previousCard = cards.find(card => card.dataset.selectCat === selectedCatId);
+                (previousCard || $("rankFilter")).focus();
+                return;
             }
 
-            const open = e.target.closest("[data-open-cat]");
-            if (open) {
-                selectedCatId = open.dataset.openCat;
+            const profileLink = e.target.closest("[data-select-cat], [data-open-cat]");
+            if (profileLink) {
+                const { selectCat, openCat } = profileLink.dataset;
+                selectedCatId = selectCat ?? openCat;
+                clanProfileOpen = true;
+                profileView = {};
                 switchView("clan");
-                renderRoster();
+                if (selectCat) renderCamp();
+                const heading = $("catProfileName");
+                heading?.scrollIntoView({ block: "nearest" });
+                heading?.focus({ preventScroll: true });
+                return;
             }
 
             const play = e.target.closest("[data-play-as]");
@@ -6011,6 +8450,24 @@
             }
         });
         $("adoptionPanel").addEventListener("change", updateAdoptionActions);
+        $("familyPlanning").addEventListener("change", event => {
+            const cat = playerCat();
+            if (!cat || event.target.id !== "familyPreference") return;
+            const preference = event.target.value;
+            if (!["", "want_kits", "no_kits"].includes(preference)) return;
+            cat.familyPreference = preference;
+            if (preference === "want_kits") cat.familyGoalDay ??= state.day;
+            else delete cat.familyGoalDay;
+            saveGame(false);
+        });
+        $("catDetails").addEventListener("change", event => {
+            if (event.target.id !== "preferredSensoryCue") return;
+            const cat = playerCat();
+            const cue = event.target.value;
+            if (!cat || cat !== selectedCat() || !SensoryAccess.cueOptions(cat).includes(cue)) return;
+            cat.preferredCue = cue;
+            saveGame(false);
+        });
     }
 
     // Load JSON data before creating any cats
@@ -6034,13 +8491,15 @@
     initializeGossip();
     ClanSocial.initialize({
         state: () => state, cats: livingCats, relationship, chance, rand, expectedMeals, skill: CatConditions.skill,
-        remember: recordCatEvent, rememberEvent
+        remember: recordCatEvent, rememberEvent, isGivingSpace: StoryEvents.isGivingSpace,
+        contact: cats => CatConditions.recordContact(cats, "conversation", state.day)
     });
-    DeathberryIncidents.initialize({
-        state: () => state, cats: livingCats, getCat, clamp, pick, chance, relationship, setRelationship,
+    ClanIncidents.initialize({
+        state: () => state, cats: livingCats, getCat, clamp, pick, chance, relationship, setRelationship, save: () => saveGame(false),
         areCloseRelatives, needsIsolation, apprentice: medicineApprentice, canTakeApprentice: canChooseMedicineApprentice,
         transferApprentice: assignMedicineApprentice, rememberEvent, recordDeath, log: logEvent,
         grievance: Relationships.recordGrievance, resolveGrievance: Relationships.resolveGrievance,
+        reassignDuties: removeClanDuties,
         afterDeath(patient) {
             resolveLeadershipVacancy();
             if (selectedCatId === patient.id) selectedCatId = state.playerCatId;
@@ -6056,17 +8515,9 @@
             });
         }
     });
-    CatRenderer.initialize(COLORS);
     selectedCatId = state.playerCatId || livingCats()[0]?.id || null;
 
     bindEvents();
     render();
-    if (!showDeathberryDiscovery()) {
-        if (state.medicineDream) showMedicineDream();
-        if (state.giftStory?.stage === "reveal" && state.giftStory.nextDay <= state.day) {
-            advanceGiftStory();
-        }
-        if ($("questCard").hidden) DeathberryIncidents.showNightmare();
-        showApprenticeCeremony();
-    }
+    showPendingDayEvents();
 })();

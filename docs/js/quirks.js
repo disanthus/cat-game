@@ -57,6 +57,8 @@ window.ClanQuirks = (() => {
     };
 
     const motives = {
+        settle_old_score: { label: "Wants revenge for an old grievance", personalities: ["proud", "stubborn"], context: "distrust" },
+        move_on: { label: "Wants to leave the dispute behind", personalities: ["patient", "gentle", "loyal"] },
         famine_fear: { label: "Fear of another famine", line: "I've seen the prey pile empty before. I won't go through that again.", personalities: ["wary"], trust: "low", context: "scarce" },
         feed_overlooked: { label: "Feeds overlooked clanmates", line: "I know which cats tend to skip meals when prey isn't running. I want to make sure I always have something left for them.", personalities: ["observant", "helpful"], context: "scarce" },
         self_reliance: { label: "Wants an independent reserve", line: "I trust a prey pile I can look after myself.", personalities: ["stubborn"], trust: "low", respect: "low" },
@@ -412,5 +414,10 @@ window.ClanQuirks = (() => {
         return `${visitor.name} appeared in ${healer.name}'s dream beside a familiar feather and made room for ${CatPronouns.get(healer).object} in the nest.`;
     }
 
-    return { initialize, daily, findStory, privateQuestion, resolve, patrolPrey, profile, rememberDiscovery, motives, remembranceDream };
+    function conflictMotive(actor, rival) {
+        return pickMotive(["settle_old_score", "move_on"], actor, null, game.getState(), rival);
+    }
+
+    return { initialize, daily, findStory, privateQuestion, resolve, patrolPrey, profile, rememberDiscovery, motives,
+        remembranceDream, conflictMotive };
 })();

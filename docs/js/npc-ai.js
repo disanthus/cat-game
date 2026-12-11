@@ -10,6 +10,18 @@ window.NPC = (() => {
         game = dependencies;
     }
 
+    function prefersCamp(cat) {
+        const state = game.getState();
+        const aching = CatConditions.hasJointAche(cat, state.day);
+        if (!aching && !CatConditions.hasLimp(cat)) return false;
+        if (cat.campPreference?.day !== state.day) {
+            const pushes = CatConditions.pushesThroughExertion(cat);
+            const chance = aching ? (pushes ? .65 : .85) : (pushes ? .20 : .60);
+            cat.campPreference = { day: state.day, stay: game.chance(chance) };
+        }
+        return cat.campPreference.stay;
+    }
+
     // Let NPCs choose their daily activities.
     function chooseNpcActivity(cat) {
         if (!game) {
@@ -17,10 +29,11 @@ window.NPC = (() => {
             return "rest";
         }
 
-        if (cat.quarantined) return "rest";
-        if (game.getState().campRestDay === game.getState().day) return "rest";
+        const state = game.getState();
+        const duty = CatConditions.duty(cat, state.day);
+        if (duty === "rest" || state.campRestDay === state.day) return "rest";
 
-        if (cat.age < 6) {
+        if (cat.rank === "Kit" || cat.age < 6) {
             if (cat.energy < 35) return "rest";
             return game.pick(["play", "socialize", "rest"]);
         }
@@ -28,8 +41,21 @@ window.NPC = (() => {
         if (cat.health < 35 || cat.energy < 20) {
             return "rest";
         }
-        if (game.getState().prey >= 5 &&
-            (MedicineExams.trainingFocus(cat) || ApprenticeExams.trainingFocus(cat)) && game.chance(.60)) {
+        if (prefersCamp(cat)) return game.pick(["rest", "rest", "socialize"]);
+        if (duty === "light") {
+            const activities = ["rest", "rest", "socialize"];
+            if (cat.preferences?.favoriteActivity === "training" && game.canTrainNpcSkill(cat, "stealth")) {
+                activities.push("train");
+            }
+            return game.pick(activities);
+        }
+
+        const goal = ApprenticeExams.practiceGoal(cat, game.getState().day);
+        const pursuingGoal = goal && goal.completedDay == null;
+        const recoverySkill = SensoryAccess.retrainingSkills(cat).find(skill => game.canTrainNpcSkill(cat, skill));
+        const focus = pursuingGoal ? goal.skill : recoverySkill ?? MedicineExams.trainingFocus(cat) ?? ApprenticeExams.trainingFocus(cat);
+        if (game.getState().prey >= 5 && focus && game.canTrainNpcSkill(cat, focus) &&
+            game.chance(pursuingGoal ? .35 : .60)) {
             return "train";
         }
 
@@ -136,8 +162,13 @@ window.NPC = (() => {
                 result = `${cat.name} returned from hunting without catching anything.`;
             }
         } else if (activity === "train") {
-            const skills = ["hunting", "fighting", "stealth", "agility", "stamina"];
-            const skill = MedicineExams.trainingFocus(cat) ?? ApprenticeExams.trainingFocus(cat) ?? game.pick(skills);
+            const goal = ApprenticeExams.practiceGoal(cat, state.day);
+            const focus = [goal?.completedDay == null ? goal?.skill : null,
+                ...SensoryAccess.retrainingSkills(cat), MedicineExams.trainingFocus(cat), ApprenticeExams.trainingFocus(cat)]
+                .find(skill => skill && game.canTrainNpcSkill(cat, skill));
+            const skills = ["hunting", "fighting", "stealth", "agility", "stamina"]
+                .filter(skill => game.canTrainNpcSkill(cat, skill));
+            const skill = focus ?? game.pick(skills);
 
             cat.energy = game.clamp(cat.energy - game.rand(8, 15), 0, 100);
             cat.hunger = game.clamp(cat.hunger + game.rand(4, 9), 0, 100);
@@ -149,6 +180,7 @@ window.NPC = (() => {
             } else {
                 result = `${cat.name} spent time practicing ${skill}.`;
             }
+            game.recordExamPractice(cat, skill);
         } else if (activity === "socialize") {
             const others = game.livingCats().filter(other =>
                 other.id !== cat.id && other.age >= 6 && !other.quarantined
@@ -316,6 +348,9 @@ window.NPC = (() => {
             result = `${cat.name} played around camp, pouncing on leaves and chasing shadows.`;
         }
 
+        if (activity === "hunt" || activity === "explore") {
+            CatConditions.recordOutdoorActivity(cat, state.day, game.logEvent);
+        }
         if (result) {
             cat.notes.push(`Day ${state.day}: ${result}`);
 
@@ -431,6 +466,7 @@ window.NPC = (() => {
 
     return {
         initialize,
+        prefersCamp,
         chooseNpcActivity,
         performNpcActivity,
         evaluateDecision

@@ -1,12 +1,13 @@
 window.ClanSocial = (() => {
     let game;
+    const SPACE_DISTRUST_DECAY = .05;
 
     function initialize(dependencies) {
         game = dependencies;
     }
 
     function canAct(cat) {
-        return cat?.alive && cat.age >= 6 && !cat.quarantined && cat.health >= 35 && cat.energy >= 25;
+        return cat?.alive && cat.rank !== "Prisoner" && cat.age >= 6 && !cat.quarantined && cat.health >= 35 && cat.energy >= 25;
     }
 
     function enemies(first, second) {
@@ -77,7 +78,7 @@ window.ClanSocial = (() => {
     }
 
     function formerMentor(cat, other) {
-        return cat.rank !== "Apprentice" && cat.mentorId === other.id;
+        return cat.rank !== "Apprentice" && (cat.formerMentorId ?? cat.mentorId) === other.id;
     }
 
     function routineFor(cat, other) {
@@ -147,39 +148,87 @@ window.ClanSocial = (() => {
     function offerGriefSupport(excluded) {
         const state = game.state();
         const cats = game.cats();
+        const plans = [];
         for (const mourner of cats) {
-            if (mourner.quarantined || state.day < mourner.griefStartsDay || !(mourner.griefUntilDay > state.day) ||
+            if (mourner.id === state.playerCatId || state.day < (mourner.griefStartsDay ?? 0) || !(mourner.griefUntilDay > state.day) ||
                 mourner.memories?.some(memory => memory.event === "grief_support" &&
                     memory.mournerId === mourner.id && state.day - memory.day < 3)) continue;
-            const loss = mourner.memories?.findLast(memory => memory.event === "clan_loss");
+            const loss = mourner.memories?.findLast(memory => memory.event === "clan_loss" && !memory.privateOwnerId);
             const lossId = loss?.participants?.[0];
-            if (!lossId) continue;
+            if (!lossId || mourner.memories?.some(memory =>
+                memory.event === "grief_support" && memory.mournerId === mourner.id && memory.lossId === lossId)) continue;
             const options = cats.filter(cat => cat !== mourner && cat.id !== state.playerCatId &&
-                canAct(cat) && !excluded.has(cat) && !enemies(cat, mourner) &&
-                !recent(mourner, ["grief_support"], cat, 7)).map(cat => {
+                cat.age >= 6 && !enemies(cat, mourner) &&
+                (!cat.socialGoal || (cat.socialGoal.kind === "grief" && cat.socialGoal.targetId === mourner.id))
+            ).map(cat => {
                 const shared = cat.memories?.some(memory =>
-                    memory.event === "clan_loss" && memory.participants?.includes(lossId));
+                    memory.event === "clan_loss" && !memory.privateOwnerId && memory.participants?.includes(lossId));
                 return { cat, shared, bond: game.relationship(mourner, cat) };
             }).filter(({ cat, shared, bond }) => shared || bond >= 40 ||
-                (bond >= 15 && ["gentle", "loyal", "helpful"].includes(cat.personality)));
-            options.sort((a, b) => b.bond - a.bond || Number(b.shared) - Number(a.shared));
-            if (!options.length) continue;
+                (bond >= 15 && isSupportive(cat)));
+            options.sort((a, b) => Number(Boolean(b.cat.socialGoal)) - Number(Boolean(a.cat.socialGoal)) ||
+                Number(canMeet(b.cat, mourner, excluded)) - Number(canMeet(a.cat, mourner, excluded)) ||
+                b.bond - a.bond || Number(b.shared) - Number(a.shared));
+            const plan = options[0];
+            if (!plan) continue;
+            plan.cat.socialGoal ??= { kind: "grief", targetId: mourner.id, lossId, expiresDay: mourner.griefUntilDay };
+            plans.push({ ...plan, mourner, lossId });
+        }
 
-            const { cat, shared, bond } = options[0];
+        for (const { cat, shared, bond, mourner, lossId } of plans) {
+            if (!canMeet(cat, mourner, excluded)) continue;
             const wantsSpace = ["wary", "proud"].includes(mourner.personality) && bond < 50 && !shared;
             const departed = state.starClan?.find(cat => cat.id === lossId)?.name ?? `the clanmate ${CatPronouns.get(mourner).subject} lost`;
             const description = wantsSpace ? `${cat.name} offered to sit with ${mourner.name} and gave ${CatPronouns.get(mourner).object} space on request.` :
                 shared ? `${cat.name} and ${mourner.name} shared a memory of ${departed}.` :
                     `${cat.name} kept ${mourner.name} company while ${CatPronouns.get(mourner).subject} grieved for ${departed}.`;
-            if (!wantsSpace) growBond(mourner, cat, shared ? 5 : 4, 2);
+            if (!wantsSpace) {
+                growBond(mourner, cat, shared ? 5 : 4, 2);
+                Relationships.adjustTrust(mourner, cat, 1);
+            }
             game.remember("grief_support", [mourner, cat], {
                 description, importance: shared ? 4 : 3, mournerId: mourner.id, lossId,
                 logToChronicle: shared
             });
+            delete cat.socialGoal;
+            game.contact([cat, mourner]);
             excluded.add(cat);
             return true;
         }
         return false;
+    }
+
+    function isSupportive(cat) {
+        return ["gentle", "loyal", "helpful", "patient"].includes(cat.personality);
+    }
+
+    function canMeet(actor, target, excluded) {
+        const state = game.state();
+        return state.campRestDay !== state.day && canAct(actor) && target?.alive && !target.quarantined &&
+            !excluded.has(actor) && !excluded.has(target) && state.prey >= game.expectedMeals();
+    }
+
+    function publicGrievance(offended, actor, incidentId, since = -Infinity) {
+        return Relationships.grudgeWith(offended, actor)?.grievances.find(grievance =>
+            !grievance.privateOwnerId && ["public_insult", "unfair_accusation", "patrol_credit"].includes(grievance.cause) &&
+            grievance.day >= since && (incidentId === undefined || grievance.incidentId === incidentId));
+    }
+
+    function validateSocialGoals(cats) {
+        const { day } = game.state();
+        const byId = new Map(cats.map(cat => [cat.id, cat]));
+        for (const actor of cats) {
+            const goal = actor.socialGoal;
+            if (!goal) continue;
+            const target = byId.get(goal.targetId);
+            const loss = target?.memories?.findLast(memory => memory.event === "clan_loss" && !memory.privateOwnerId);
+            const valid = target && day < goal.expiresDay && (goal.kind === "grief"
+                ? target.griefUntilDay > day && loss?.participants?.[0] === goal.lossId && !enemies(actor, target) &&
+                    !target.memories?.some(memory => memory.event === "grief_support" &&
+                        memory.mournerId === target.id && memory.lossId === goal.lossId)
+                : goal.kind === "amends" && publicGrievance(target, actor, goal.incidentId));
+            if (!valid) delete actor.socialGoal;
+        }
     }
 
     function startFoodDispute(unfed, fed) {
@@ -250,31 +299,45 @@ window.ClanSocial = (() => {
 
     function revisitGrievance(excluded) {
         const state = game.state();
-        if (!game.chance(.25)) return false;
         const cats = game.cats();
         for (const actor of cats) {
-            if (!canAct(actor) || excluded.has(actor) || actor.id === state.playerCatId ||
-                !["gentle", "loyal", "helpful", "patient"].includes(actor.personality)) continue;
-            const offended = cats.find(cat => cat !== actor && !cat.quarantined && game.relationship(actor, cat) >= 25 &&
-                Relationships.grudgeWith(cat, actor)?.grievances.some(grievance =>
-                    !grievance.privateOwnerId && ["public_insult", "unfair_accusation", "patrol_credit"].includes(grievance.cause) &&
-                    state.day - grievance.day >= 2 && state.day - grievance.day <= 14) &&
-                !recent(actor, ["made_amends"], cat, 7));
-            if (!offended) continue;
-            const grievance = Relationships.grudgeWith(offended, actor).grievances.find(entry =>
-                !entry.privateOwnerId && ["public_insult", "unfair_accusation", "patrol_credit"].includes(entry.cause) &&
-                state.day - entry.day >= 2 && state.day - entry.day <= 14);
-            const accepts = offended.id !== state.playerCatId && game.relationship(offended, actor) >= 25 &&
-                (offended.personality !== "stubborn" || game.relationship(offended, actor) >= 60);
+            if (actor.socialGoal || actor.age < 6 || actor.id === state.playerCatId || !isSupportive(actor)) continue;
+            for (const offended of cats) {
+                if (offended === actor || offended.id === state.playerCatId || game.relationship(actor, offended) < 25 ||
+                    recent(actor, ["made_amends"], offended, 6)) continue;
+                const grievance = publicGrievance(offended, actor, undefined, state.day - 14);
+                if (!grievance || state.day < grievance.day || state.day > grievance.day + 14) continue;
+                actor.socialGoal = { kind: "amends", targetId: offended.id, incidentId: grievance.incidentId,
+                    retryDay: grievance.day + 2, expiresDay: grievance.day + 15 };
+                break;
+            }
+        }
+        for (const actor of cats) {
+            const goal = actor.socialGoal;
+            if (actor.id === state.playerCatId || goal?.kind !== "amends" || state.day < goal.retryDay) continue;
+            const offended = cats.find(cat => cat.id === goal.targetId);
+            if (offended?.id === state.playerCatId || !canMeet(actor, offended, excluded) ||
+                recent(actor, ["made_amends"], offended, 6) || !game.chance(.25)) continue;
+            const grievance = publicGrievance(offended, actor, goal.incidentId);
+            if (!grievance) continue;
+            const trust = Relationships.trustToward(offended, actor);
+            const guarded = ["wary", "proud", "stubborn"].includes(offended.personality);
+            const openness = game.relationship(offended, actor) + (trust - 50) / 2 - (guarded ? 10 : 0);
+            const accepts = openness >= 5 + grievance.strength * 10;
             if (accepts) {
                 Relationships.resolveGrievance(offended, actor, grievance.incidentId);
                 growBond(offended, actor, 4, 2);
+                delete actor.socialGoal;
+            } else {
+                goal.retryDay = state.day + 7;
             }
             game.remember("made_amends", [actor, offended], {
                 description: accepts ? `${actor.name} apologized to ${offended.name}, who accepted.` :
-                    `${actor.name} offered ${offended.name} an apology for their earlier dispute.`,
-                importance: 3
+                    `${actor.name} apologized to ${offended.name}, who asked for more time.`,
+                importance: 3, incidentId: goal.incidentId, accepted: accepts
             });
+            game.contact([actor, offended]);
+            excluded.add(actor);
             return true;
         }
         return false;
@@ -348,10 +411,80 @@ window.ClanSocial = (() => {
         return true;
     }
 
+    function advanceGrudges() {
+        const { day, playerCatId } = game.state();
+        const cats = new Map(game.cats().map(cat => [cat.id, cat]));
+        for (const cat of cats.values()) {
+            for (const [otherId, { enmity: grudge }] of Object.entries(cat.relationships.conflicts ?? {})) {
+                const other = cats.get(otherId);
+                if (!other || !grudge?.grievances.length) continue;
+                // Apply a day of cooling off for the interval that just ended.
+                if (game.isGivingSpace(cat, other, day - 1)) {
+                    Relationships.easeDistrust(cat, other, SPACE_DISTRUST_DECAY);
+                    continue;
+                }
+                const bond = game.relationship(cat, other);
+                const forgivenessChance = {
+                    gentle: .16, patient: .14, helpful: .12, stubborn: .035, proud: .045, wary: .045
+                }[cat.personality] ?? .08;
+                const bondFactor = bond >= 65 ? 1.5 : bond < 0 ? .6 : 1;
+                if (cat.id !== playerCatId && !(grudge.distrust >= 2 && Relationships.hasHostileBond(cat, other)) &&
+                    grudge.grievances.every(entry => day - entry.day >= 7) &&
+                    game.chance(forgivenessChance * bondFactor / grudge.distrust)) {
+                    Relationships.clearEnmity(cat, other);
+                    game.rememberEvent(cat, "forgave_grudge", {
+                        description: `${cat.name} decided to let go of ${CatPronouns.get(cat).possessive} grudge against ${other.name}.`,
+                        importance: 3, participants: [other.id], privateOwnerId: cat.id
+                    });
+                } else {
+                    Relationships.setRelationship(cat, other, bond - Math.ceil(grudge.distrust), game.relationship(other, cat));
+                }
+            }
+        }
+    }
+
     function daily(excluded) {
+        validateSocialGoals(game.cats());
         if (offerGriefSupport(excluded) || settleFoodDispute(excluded) || revisitGrievance(excluded) ||
             respondToGossip(excluded) || checkOnTraining(excluded)) return;
         favors(excluded);
+    }
+
+    function amendsPlanned(first, second, incidentId) {
+        return [[first, second], [second, first]].some(([actor, target]) =>
+            (actor.socialGoal?.kind === "amends" && actor.socialGoal.targetId === target.id &&
+                actor.socialGoal.incidentId === incidentId) ||
+            actor.memories?.some(memory => memory.event === "made_amends" && memory.incidentId === incidentId &&
+                memory.participants?.includes(target.id)));
+    }
+
+    function mentorLesson(mentor, apprentice) {
+        if (apprentice.mentorId !== mentor.id || mentor.id === game.state().playerCatId) return;
+        if (!mentor.mentorshipGoal && (isSupportive(mentor) || mentor.personality === "ambitious" ||
+            game.relationship(mentor, apprentice) >= 35)) {
+            mentor.mentorshipGoal = { apprenticeId: apprentice.id, startedDay: game.state().day };
+        }
+    }
+
+    function validateMentorshipGoals(cats) {
+        const byId = new Map(cats.map(cat => [cat.id, cat]));
+        for (const mentor of cats) {
+            if (!mentor.mentorshipGoal) continue;
+            const apprentice = byId.get(mentor.mentorshipGoal.apprenticeId);
+            if (apprentice?.rank !== "Apprentice" ||
+                (apprentice.mentorId !== mentor.id && apprentice.nurseryMentorship?.originalMentorId !== mentor.id)) {
+                delete mentor.mentorshipGoal;
+            }
+        }
+    }
+
+    function mentorGraduation(mentor, apprentice) {
+        if (mentor?.mentorshipGoal?.apprenticeId !== apprentice.id) return;
+        delete mentor.mentorshipGoal;
+        game.remember("mentorship_fulfilled", [mentor, apprentice], {
+            description: `${mentor.name} watched ${apprentice.name} receive a full Clan name and remembered their first lesson together.`,
+            importance: 4, logToChronicle: true
+        });
     }
 
     function patrolUnderstanding(cat, other) {
@@ -410,6 +543,7 @@ window.ClanSocial = (() => {
         return patrol.map(cat => cat === mourner ? volunteer : cat);
     }
 
-    return { initialize, daily, startFoodDispute, routineCompany, rememberRoutine, romanceMoment,
+    return { initialize, daily, advanceGrudges, startFoodDispute, routineCompany, rememberRoutine, romanceMoment,
+        amendsPlanned, mentorLesson, validateMentorshipGoals, mentorGraduation,
         successfulPatrol, patrolUnderstanding, patrolPreference, givePatrolRelief };
 })();

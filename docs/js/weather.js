@@ -72,6 +72,7 @@ window.ClanWeather = (() => {
             weatherRisk,
             heatExhaustionRisk: weather === "heat" ? (exposed ? .12 : .04) : 0,
             prey: location.prey[1] === 0 ? 0 : seasonalPrey - (burned ? 2 : 0),
+            trailObscured: burned || ["rain", "thunderstorm", "snow"].includes(weather),
             burnedUntil: burned ? burnedUntil : null
         };
     }

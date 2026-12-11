@@ -11,8 +11,13 @@ window.Gossip = (() => {
         deathberry_report: {
             description: "A cat heard an account of a sudden death in the medicine cat's den.",
             importance: 4
+        },
+        patrol_death_report: {
+            description: "A cat heard an account of a death after a patrol.",
+            importance: 4
         }
     };
+    const isIncidentReport = type => type === "deathberry_report" || type === "patrol_death_report";
 
     function initialize(dependencies) {
         game = dependencies;
@@ -62,7 +67,7 @@ window.Gossip = (() => {
             return null;
         }
 
-        if (type === "deathberry_report" && (!report.incidentId || !report.sourceId)) return null;
+        if (isIncidentReport(type) && (!report.incidentId || !report.sourceId)) return null;
 
         return {
             type,
@@ -70,7 +75,7 @@ window.Gossip = (() => {
             targetId,
             importance: definition.importance,
             description: definition.description,
-            ...(type === "deathberry_report" && {
+            ...(isIncidentReport(type) && {
                 incidentId: report.incidentId,
                 sourceId: report.sourceId
             }),
@@ -92,7 +97,7 @@ window.Gossip = (() => {
             item.type === gossip.type &&
             item.subjectId === gossip.subjectId &&
             item.targetId === gossip.targetId &&
-            (gossip.type !== "deathberry_report" ||
+            (!isIncidentReport(gossip.type) ||
                 (item.incidentId === gossip.incidentId && item.sourceId === gossip.sourceId))
         );
     }

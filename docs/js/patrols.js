@@ -17,13 +17,15 @@ window.ClanPatrols = (() => {
         return { lead, name, score: clamp(score, 0, 10) };
     }
 
-    function selectTeam(location, candidates, player, goalOverride, companionPreference) {
+    function selectTeam(location, candidates, player, goalOverride, companionPreference, canLead = () => true) {
         const route = ROUTES[location.id];
         const goal = goalOverride ?? route.goal;
+        const availableLeads = candidates.filter(canLead);
+        if (!availableLeads.length) return [];
         const team = new Set([
             candidates.includes(player) ? player : null,
-            role(candidates, goal)?.lead,
-            role(candidates, route.safety)?.lead
+            role(availableLeads, goal).lead,
+            role(availableLeads, route.safety).lead
         ].filter(Boolean));
         const supportSkill = route.yieldSkill ?? "stamina";
         const leaders = [...team];
@@ -34,15 +36,19 @@ window.ClanPatrols = (() => {
         return [...team, ...remaining.slice(0, 3 - team.size)];
     }
 
-    function plan(location, cats, weather, healer) {
-        if (!cats.length) return null;
+    function plan(location, cats, weather, healer, canLead = () => true) {
+        const leads = cats.filter(canLead);
+        if (!leads.length) return null;
         const route = ROUTES[location.id];
-        const goal = healer ? { lead: healer, name: "healing", score: skill(healer, "healing") } : role(cats, route.goal);
-        const safety = role(cats, route.safety);
+        const goal = healer ? { lead: healer, name: "healing", score: skill(healer, "healing") } : role(leads, route.goal);
+        const safety = role(leads, route.safety);
         const yieldRole = !healer && route.yieldSkill ? role(cats, route.yieldSkill) : null;
         const stamina = role(cats, "stamina");
+        const approaches = location.id === "pinewood"
+            ? cats.map(cat => SensoryAccess.routeApproach(cat, weather, cats)).filter(Boolean)
+            : [];
         return {
-            goal, safety, yieldRole, stamina, guide: route.guide,
+            goal, safety, yieldRole, stamina, approaches, guide: route.guide,
             goalChance: clamp(.56 - location.risk * .035 + goal.score * .02, .25, .90),
             injuryChance: clamp(.09 + (location.risk + weather.risk) * .045 - safety.score * .015, .02, .55),
             bonusPrey: yieldRole ? Math.floor(yieldRole.score / 4) : 0,

@@ -1,210 +1,82 @@
 window.CatRenderer = (() => {
-    const baseImage = new Image();
-
-    baseImage.src = "assets/cats/body/cat-base.png";
-
-    let imageLoaded = false;
-
-    baseImage.onload = () => {
-        imageLoaded = true;
-        console.log("Base cat image loaded!");
-        console.log("Image dimensions:", baseImage.naturalWidth, baseImage.naturalHeight);
-    };
-
-    baseImage.onerror = () => {
-        console.error("Could not load base cat image.");
-    };
-
-    const silhouetteImage = new Image();
-    silhouetteImage.src = "assets/cats/body/cat-silhouette.png";
-
-    let silhouetteLoaded = false;
-
-    silhouetteImage.onload = () => {
-        silhouetteLoaded = true;
-        console.log("Cat silhouette loaded!")
-    }
-
-    silhouetteImage.onerror = () => {
-        console.error("Could not load cat silhouette.")
-    }
-
-    const patternImages = {};
-    let coatColors = {};
-
-    const markingImages = {};
-
-    const eyeImages = {
-        left: new Image(),
-        right: new Image()
-    }
-
-    let leftEyeLoaded = false;
-    let rightEyeLoaded = false;
-
-    eyeImages.left.src = "assets/cats/eyes/left-eye.png";
-    eyeImages.right.src = "assets/cats/eyes/right-eye.png";
-
-    eyeImages.left.onload = () => {
-        leftEyeLoaded = true;
-        console.log("Left eye loaded!")
-    }
-
-    eyeImages.right.onload = () => {
-        rightEyeLoaded = true;
-        console.log("Right eye loaded!")
-    }
-
-    const artworkBases = {
-        default: {
-            base: baseImage,
-            silhouette: silhouetteImage,
-            patterns: patternImages,
-            markings: markingImages,
-            eyes: eyeImages
-        }
-    }
-
-    function initialize(colors) {
-        coatColors = colors;
-    }
+    const artworkBases = Object.create(null);
+    const imagesBySource = new Map();
+    const portraits = new Map();
+    const canvasRenders = new WeakMap();
+    const portraitWidth = 320;
+    const profileWidth = 960;
+    const portraitCacheLimit = 160;
 
     function loadArtworkBase(name, baseSrc, silhouetteSrc) {
-        const base = new Image();
-        const silhouette = new Image();
-
         artworkBases[name] = {
-            base,
-            silhouette,
-            patterns: {},
-            markings: {},
-            eyes: {
-                left: new Image(),
-                right: new Image()
-            }
+            base: baseSrc,
+            silhouette: silhouetteSrc,
+            patterns: Object.create(null),
+            markings: Object.create(null),
+            eyes: {}
         };
-
-        base.onload = () => {
-            console.log(`Base loaded: ${name}`)
-        };
-
-        base.onerror = () => {
-            console.log(`Could not load base: ${name}`)
-        }
-
-        silhouette.onload = () => {
-            console.log(`Silhouette loaded: ${name}`)
-        }
-
-        silhouette.onerror = () => {
-            console.log(`Could not load silhouette: ${name}`)
-        }
-
-        base.src = baseSrc;
-        silhouette.src = silhouetteSrc;
-    }
-
-    function loadPattern(name, src) {
-        const image = new Image();
-        image.src = src;
-
-        patternImages[name] = image;
-
-        image.onload = () => {
-            console.log(`Pattern loaded: ${name}`);
-        };
-
-        image.onerror = () => {
-            console.error(`Could not load pattern: ${name}`);
-        };
-    }
-
-    function loadMarking(name, src) {
-        const image = new Image();
-        image.src = src;
-
-        markingImages[name] = image;
-
-        image.onload = () => {
-            console.log(`Marking loaded: ${name}`);
-        };
-
-        image.onerror = () => {
-            console.error(`Could not load marking: ${name}`);
-        };
+        portraits.clear();
     }
 
     function loadArtworkPattern(artworkName, name, src) {
-        const artwork = artworkBases[artworkName];
-
-        if (!artwork) {
-            console.error(`Unknown base: ${artworkName}`);
-            return;
-        }
-
-        const image = new Image();
-        artwork.patterns[name] = image;
-
-        image.onload = () => {
-            console.log(`Pattern loaded: ${artworkName} - ${name}`)
-        }
-
-        image.onerror = () => {
-            console.log(`Could not load pattern: ${artworkName} - ${name}`);
-        }
-
-        image.src = src;
+        artworkBases[artworkName].patterns[name] = src;
+        portraits.clear();
     }
 
     function loadArtworkMarking(artworkName, name, src) {
-        const artwork = artworkBases[artworkName];
-
-        if (!artwork) {
-            console.error(`Unknown artwork base: ${artworkName}`);
-            return;
-        }
-
-        const image = new Image();
-        artwork.markings[name] = image;
-
-        image.onload = () => {
-            console.log(`Marking loaded: ${artworkName} - ${name}`);
-        }
-
-        image.onerror = () => {
-            console.error(`Could not load marking: ${artworkName} - ${name}`)
-        }
-
-        image.src = src;
+        artworkBases[artworkName].markings[name] = src;
+        portraits.clear();
     }
 
     function loadArtworkEyes(artworkName, leftSrc, rightSrc) {
-        const artwork = artworkBases[artworkName];
-
-        if (!artwork) {
-            console.error(`Unknown artwork base: ${artworkName}`);
-            return;
-        }
-
-        artwork.eyes.left.onload = () => {
-            console.log(`${artworkName} left eye loaded!`);
-        };
-
-        artwork.eyes.right.onload = () => {
-            console.log(`${artworkName} right eye loaded!`);
-        };
-
-        artwork.eyes.left.onerror = () => {
-            console.error(`Failed to load ${artworkName} left eye: ${leftSrc}`);
-        };
-
-        artwork.eyes.right.onerror = () => {
-            console.error(`Failed to load ${artworkName} right eye: ${rightSrc}`);
-        };
-
-        artwork.eyes.left.src = leftSrc;
-        artwork.eyes.right.src = rightSrc;
+        artworkBases[artworkName].eyes = { left: leftSrc, right: rightSrc };
+        portraits.clear();
     }
+
+    function loadPattern(name, src) {
+        loadArtworkPattern("default", name, src);
+    }
+
+    function imageLayer(src) {
+        if (!src) return null;
+        if (imagesBySource.has(src)) return imagesBySource.get(src);
+
+        const image = new Image();
+        const layer = { image: null, pending: null };
+        layer.pending = new Promise(resolve => {
+            const finish = (loaded) => {
+                layer.image = loaded ? image : null;
+                layer.pending = null;
+                resolve();
+            };
+            image.onload = () => finish(true);
+            image.onerror = () => {
+                console.error(`Could not load cat artwork: ${src}`);
+                finish(false);
+            };
+        });
+        imagesBySource.set(src, layer);
+        image.src = src;
+        return layer;
+    }
+
+    function drawWhenReady(canvas, sources, draw, request = canvasRenders.get(canvas)) {
+        const layers = sources.map(imageLayer);
+        const pending = layers.flatMap(layer => layer?.pending ? [layer.pending] : []);
+        const finish = () => {
+            if (canvasRenders.get(canvas) === request) draw(layers.map(layer => layer?.image));
+        };
+        if (pending.length) return Promise.all(pending).then(finish);
+        finish();
+    }
+
+    function artworkSources(artwork, pattern, marking) {
+        return [artwork.base, artwork.silhouette, artwork.patterns[pattern],
+            artwork.markings[marking], artwork.eyes.left, artwork.eyes.right];
+    }
+
+    loadArtworkBase("default", "assets/cats/body/cat-base.png", "assets/cats/body/cat-silhouette.png");
+    loadArtworkEyes("default", "assets/cats/eyes/left-eye.png", "assets/cats/eyes/right-eye.png");
 
     const EYE_COLORS = {
         blue: "#6595C4",
@@ -217,6 +89,7 @@ window.CatRenderer = (() => {
     const COAT_VARIATIONS = {
         black: [
             "#1b1b20",
+            "#17171d",
             "#282830",
             "#303039",
             "#393A40",
@@ -291,101 +164,6 @@ window.CatRenderer = (() => {
         ];
     }
 
-
-
-    function drawColoredEye(ctx, image, color, width, height) {
-        if (!image.complete || !image.naturalWidth) {
-            return;
-        }
-
-        const eyeCanvas = document.createElement("canvas");
-        eyeCanvas.width = width;
-        eyeCanvas.height = height;
-
-        const eyeCtx = eyeCanvas.getContext("2d");
-
-        eyeCtx.drawImage(image, 0, 0, width, height);
-
-        eyeCtx.globalCompositeOperation = "source-in";
-        eyeCtx.fillStyle = EYE_COLORS[color] || EYE_COLORS.blue;
-        eyeCtx.fillRect(0, 0, width, height);
-
-        ctx.drawImage(eyeCanvas, 0, 0);
-    }
-
-    function renderEyes(canvas, leftColor, rightColor, artworkName = "default") {
-        const artwork = artworkBases[artworkName];
-
-        if (!artwork || !artwork.eyes) {
-            console.error(`Eyes not found for artwork: ${artworkName}`);
-            return;
-        }
-
-        const leftEye = artwork.eyes.left;
-        const rightEye = artwork.eyes.right;
-
-        if (
-            !leftEye.complete || !leftEye.naturalWidth ||
-            !rightEye.complete || !rightEye.naturalWidth
-        ) {
-            return;
-        }
-
-        const ctx = canvas.getContext("2d");
-
-        drawColoredEye(
-            ctx,
-            leftEye,
-            leftColor,
-            canvas.width,
-            canvas.height
-        );
-
-        drawColoredEye(
-            ctx,
-            rightEye,
-            rightColor,
-            canvas.width,
-            canvas.height
-        );
-    }
-
-    // safe marking rendering for null and mismatched names
-    function renderMarkings(canvas, markingName, artworkName = "default") {
-        console.log("Rendering marking:", markingName);
-        if (!markingName) {
-            return;
-        }
-
-        const artwork = artworkBases[artworkName];
-
-        if (!artwork) {
-            console.error(`Unknown artwork base: ${artworkName}`);
-            return;
-        }
-
-        const image = artwork.markings[markingName];
-
-        if (!image) {
-            console.warn(`Unknown marking: ${markingName}`);
-            return;
-        }
-
-        if (!image.complete || !image.naturalWidth) {
-            return;
-        }
-
-        const ctx = canvas.getContext("2d");
-
-        ctx.drawImage(
-            image,
-            0,
-            0,
-            canvas.width,
-            canvas.height
-        );
-    }
-
     // Source rectangles frame the ears and face on each pose's artwork.
     const adultShorthairCrop = { x: 1790, y: 600, width: 690, height: 621 };
     const apprenticeCrop = { x: 1540, y: 945, width: 610, height: 549 };
@@ -399,259 +177,170 @@ window.CatRenderer = (() => {
         "lh-kitten": kittenCrop
     };
 
+    // Frame the union of each pose's outline and body mask with a little padding.
+    const apprenticeBodyCrop = { x: 96, y: 966, width: 2028, height: 1240 };
+    const kittenBodyCrop = { x: 1020, y: 1086, width: 934, height: 1116 };
+    const bodyCrops = {
+        "sh-adult": { x: 176, y: 0, width: 2280, height: 2208 },
+        "lh-adult": { x: 0, y: 632, width: 2636, height: 1574 },
+        "sh-apprentice": apprenticeBodyCrop,
+        "lh-apprentice": apprenticeBodyCrop,
+        "sh-kitten": kittenBodyCrop,
+        "lh-kitten": kittenBodyCrop
+    };
+
+    function drawLayer(ctx, image, crop) {
+        if (!image) return;
+        const { width, height } = ctx.canvas;
+        if (crop) {
+            ctx.imageSmoothingQuality = "high";
+            ctx.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
+        } else {
+            ctx.drawImage(image, 0, 0, width, height);
+        }
+    }
+
+    function tintMask(ctx, image, color, crop) {
+        drawLayer(ctx, image, crop);
+        ctx.globalCompositeOperation = "source-in";
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.globalCompositeOperation = "source-over";
+    }
+
+    function paintEyes(ctx, left, right, leftColor, rightColor, crop) {
+        if (!left && !right) return;
+
+        // Tint each eye in isolation so the mask does not affect the rest of the portrait.
+        const scratch = document.createElement("canvas");
+        scratch.width = ctx.canvas.width;
+        scratch.height = ctx.canvas.height;
+        const mask = scratch.getContext("2d");
+        for (const [image, color] of [[left, leftColor], [right, rightColor]]) {
+            if (!image) continue;
+            mask.clearRect(0, 0, scratch.width, scratch.height);
+            tintMask(mask, image, EYE_COLORS[color] || EYE_COLORS.blue, crop);
+            ctx.drawImage(scratch, 0, 0);
+        }
+    }
+
+    function paintBase(ctx, base, silhouette, pattern, coatColor, crop) {
+        tintMask(ctx, silhouette, coatColor, crop);
+        drawLayer(ctx, pattern, crop);
+        drawLayer(ctx, base, crop);
+    }
+
+    function paintCat(canvas, layers, coatColor, leftColor, rightColor, crop, outputWidth) {
+        const [base, silhouette, pattern, marking, left, right] = layers;
+        if (!base || !silhouette) return false;
+
+        canvas.width = crop ? outputWidth : base.naturalWidth;
+        canvas.height = crop ? Math.round(outputWidth * crop.height / crop.width) : base.naturalHeight;
+        const ctx = canvas.getContext("2d");
+        paintBase(ctx, base, silhouette, pattern, coatColor, crop);
+        drawLayer(ctx, marking, crop);
+        paintEyes(ctx, left, right, leftColor, rightColor, crop);
+        drawLayer(ctx, base, crop);
+        return true;
+    }
+
+    function paintCachedPortrait(canvas, key) {
+        const portrait = portraits.get(key);
+        if (!portrait) return false;
+        portraits.delete(key);
+        portraits.set(key, portrait);
+        canvas.width = portrait.width;
+        canvas.height = portrait.height;
+        canvas.getContext("2d").drawImage(portrait, 0, 0);
+        return true;
+    }
+
     function renderIcon(canvas, traits, options = {}) {
         const artworkName = options.artwork || "default";
-        const coatColor = traits.coatShade || chooseCoatColor(traits.base);
-
-        const patternName = traits.pattern === "tabby"
-            ? "tabby"
-            : null;
-
         const artwork = artworkBases[artworkName];
+        if (!artwork) return;
 
-        // give time for art to load before returning default
-        if (!artwork) {
-            console.error(`Unknown artwork: ${artworkName}`);
-            return;
-        }
+        const { whiteMarking, eyeColor, rightEyeColor } = traits;
+        const coatColor = traits.coatShade || chooseCoatColor(traits.base);
+        const sources = artworkSources(artwork, traits.pattern, whiteMarking);
+        const key = JSON.stringify([artworkName, sources, coatColor, eyeColor, rightEyeColor]);
+        const request = {};
+        canvasRenders.set(canvas, request);
+        if (paintCachedPortrait(canvas, key)) return;
 
-        const images = [
-            artwork.base,
-            artwork.silhouette,
-            artwork.eyes.left,
-            artwork.eyes.right
-        ];
+        return drawWhenReady(canvas, sources, layers => {
+            if (paintCachedPortrait(canvas, key)) return;
+            const portrait = document.createElement("canvas");
+            const crop = iconCrops[artworkName] ?? adultShorthairCrop;
+            if (!paintCat(portrait, layers, coatColor, eyeColor, rightEyeColor, crop, portraitWidth)) return;
 
-        const allLoaded = images.every(
-            image => image.complete && image.naturalWidth > 0
-        );
-
-        if (!allLoaded) {
-            const retry = () => renderIcon(canvas, traits, options);
-
-            images.forEach(image => {
-                if (!image.complete) {
-                    image.addEventListener("load", retry, { once: true });
-                }
-            });
-
-            return;
-        }
-
-        renderBase(canvas, coatColor, patternName, artworkName);
-        renderMarkings(canvas, traits.whiteMarking, artworkName);
-        renderEyes(canvas, traits.eyeColor, traits.rightEyeColor, artworkName);
-        // Draw outline on top of markings
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(artworkBases[artworkName].base, 0, 0);
-
-        const crop = iconCrops[artworkName] ?? adultShorthairCrop;
-
-        const croppedCanvas = document.createElement("canvas");
-        croppedCanvas.width = crop.width;
-        croppedCanvas.height = crop.height;
-
-        croppedCanvas.getContext("2d").drawImage(
-            canvas,
-            crop.x, crop.y, crop.width, crop.height,
-            0, 0, crop.width, crop.height
-        );
-
-        canvas.width = crop.width;
-        canvas.height = crop.height;
-
-        canvas.getContext("2d").drawImage(croppedCanvas, 0, 0);
+            portraits.set(key, portrait);
+            if (portraits.size > portraitCacheLimit) portraits.delete(portraits.keys().next().value);
+            paintCachedPortrait(canvas, key);
+        }, request);
     }
 
     function renderCat(canvas, traits, options = {}) {
         const artworkName = options.artwork || "default";
-        const coatColor = traits.coatShade || chooseCoatColor(traits.base);
-
-        const patternName = traits.pattern === "tabby"
-            ? "tabby"
-            : null;
-
-        // Wait until the base and silhouette images are loaded.
         const artwork = artworkBases[artworkName];
+        if (!artwork) return;
 
-        if (!artwork) {
-            console.error(`Unknown artwork: ${artworkName}`);
-            return;
-        }
-
-        const images = [
-            artwork.base,
-            artwork.silhouette,
-            artwork.eyes.left,
-            artwork.eyes.right
-        ];
-
-        const allLoaded = images.every(
-            image => image.complete && image.naturalWidth > 0
-        );
-
-        if (!allLoaded) {
-            const retry = () => renderCat(canvas, traits, options);
-
-            images.forEach(image => {
-                if (!image.complete) {
-                    image.addEventListener("load", retry, { once: true });
-                }
-            });
-
-            return;
-        }
-
-        renderBase(canvas, coatColor, patternName, artworkName);
-        renderMarkings(canvas, traits.whiteMarking, artworkName);
-        renderEyes(canvas, traits.eyeColor, traits.rightEyeColor, artworkName);
-        // Draw outline on top of markings
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(artworkBases[artworkName].base, 0, 0);
+        const coatColor = traits.coatShade || chooseCoatColor(traits.base);
+        const request = {};
+        canvasRenders.set(canvas, request);
+        const crop = options.frameBody ? bodyCrops[artworkName] : undefined;
+        return drawWhenReady(canvas, artworkSources(artwork, traits.pattern, traits.whiteMarking),
+            layers => paintCat(canvas, layers, coatColor, traits.eyeColor, traits.rightEyeColor, crop, profileWidth), request);
     }
 
-    function renderBase(
-        canvas,
-        coatColor = "#808080",
-        patternName = null,
-        artworkName = "default"
-    ) {
+    function renderEyes(canvas, leftColor, rightColor, artworkName = "default") {
+        const eyes = artworkBases[artworkName]?.eyes;
+        if (!eyes) return;
+        return drawWhenReady(canvas, [eyes.left, eyes.right], ([left, right]) => {
+            paintEyes(canvas.getContext("2d"), left, right, leftColor, rightColor);
+        });
+    }
+
+    function renderMarkings(canvas, markingName, artworkName = "default") {
+        const src = artworkBases[artworkName]?.markings[markingName];
+        if (!src) return;
+        return drawWhenReady(canvas, [src], ([marking]) => drawLayer(canvas.getContext("2d"), marking));
+    }
+
+    function renderBase(canvas, coatColor = "#808080", patternName = null, artworkName = "default") {
         const artwork = artworkBases[artworkName];
-
-        if (!artwork) {
-            console.error(`Unknown artwork base: ${artworkName}`);
-            return;
-        }
-
-        const base = artwork.base;
-        const silhouette = artwork.silhouette;
-
-        if (!base.complete || !base.naturalWidth ||
-            !silhouette.complete || !silhouette.naturalWidth) {
-            console.warn(`Artwork is not loaded yet: ${artworkName}`);
-            return;
-        }
-
-        const ctx = canvas.getContext("2d");
-
-        const coatCanvas = document.createElement("canvas");
-        coatCanvas.width = silhouette.naturalWidth;
-        coatCanvas.height = silhouette.naturalHeight;
-
-        const coatCtx = coatCanvas.getContext("2d");
-
-        coatCtx.drawImage(silhouette, 0, 0);
-
-        coatCtx.globalCompositeOperation = "source-in";
-        coatCtx.fillStyle = coatColor;
-        coatCtx.fillRect(0, 0, coatCanvas.width, coatCanvas.height);
-
-        coatCtx.globalCompositeOperation = "source-over";
-
-        canvas.width = base.naturalWidth;
-        canvas.height = base.naturalHeight;
-
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-        ctx.drawImage(coatCanvas, 0, 0);
-
-        const patterns = artwork.patterns;
-
-        if (patternName && patterns[patternName]) {
-            const pattern = patterns[patternName];
-
-            if (pattern.complete && pattern.naturalWidth > 0) {
-                ctx.drawImage(pattern, 0, 0, canvas.width, canvas.height);
-            }
-        }
-
-        ctx.drawImage(base, 0, 0);
+        if (!artwork) return;
+        const request = {};
+        canvasRenders.set(canvas, request);
+        return drawWhenReady(canvas, [artwork.base, artwork.silhouette, artwork.patterns[patternName]],
+            ([base, silhouette, pattern]) => {
+                if (!base || !silhouette) return;
+                canvas.width = base.naturalWidth;
+                canvas.height = base.naturalHeight;
+                paintBase(canvas.getContext("2d"), base, silhouette, pattern, coatColor);
+            }, request);
     }
 
     function renderCoat(canvas, color) {
-        // draw base first
-        renderBase(canvas);
-
-        const ctx = canvas.getContext("2d");
-
-        // Apply coat color while preserving shading
-        ctx.globalCompositeOperation = "multiply";
-        ctx.fillStyle = color;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        // Keep base transparency
-        ctx.globalCompositeOperation = "destination-in";
-        ctx.drawImage(baseImage, 0, 0);
-
-        // Reset compositing
-        ctx.globalCompositeOperation = "source-over";
+        const artwork = artworkBases.default;
+        const request = {};
+        canvasRenders.set(canvas, request);
+        return drawWhenReady(canvas, [artwork.base, artwork.silhouette], ([base, silhouette]) => {
+            if (!base || !silhouette) return;
+            canvas.width = base.naturalWidth;
+            canvas.height = base.naturalHeight;
+            const ctx = canvas.getContext("2d");
+            paintBase(ctx, base, silhouette, null, "#808080");
+            ctx.globalCompositeOperation = "multiply";
+            ctx.fillStyle = color;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.globalCompositeOperation = "destination-in";
+            drawLayer(ctx, base);
+            ctx.globalCompositeOperation = "source-over";
+        }, request);
     }
 
     // ART LOADERS //
-    // adult shorthair
-    loadArtworkBase("sh-adult",
-        "assets/cats/body/cat-base.png",
-        "assets/cats/body/cat-silhouette.png"
-    );
-    loadArtworkEyes(
-        "sh-adult",
-        "assets/cats/eyes/left-eye.png",
-        "assets/cats/eyes/right-eye.png"
-    );
-    loadArtworkPattern("sh-adult",
-        "tabby",
-        "assets/cats/patterns/tabby.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "bootfl",
-        "assets/cats/markings/bootfl.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "maskmantle",
-        "assets/cats/markings/maskmantle.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "piebald",
-        "assets/cats/markings/piebald.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "van",
-        "assets/cats/markings/van.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "van-2",
-        "assets/cats/markings/van2.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "mustache",
-        "assets/cats/markings/stache.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "sansa",
-        "assets/cats/markings/sansa.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "winter",
-        "assets/cats/markings/winter.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "socks-bib",
-        "assets/cats/markings/socks-bib.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "tuxedo",
-        "assets/cats/markings/tuxedo.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "socks-full",
-        "assets/cats/markings/socks-full.png"
-    );
-    loadArtworkMarking("sh-adult",
-        "white",
-        "assets/cats/markings/white.png"
-    );
-
-    // PLACEHOLDER shorthair apprentice
     // adult shorthair
     loadArtworkBase("sh-adult",
         "assets/cats/body/cat-base.png",
@@ -894,11 +583,6 @@ window.CatRenderer = (() => {
     )
     loadArtworkPattern("sh-kitten",
         "tabby",
-        "assets/cats/patterns/kit-tabby"
-    )
-
-    loadArtworkPattern("sh-kitten",
-        "tabby",
         "assets/cats/patterns/kit-tabby.png"
     )
 
@@ -963,7 +647,6 @@ window.CatRenderer = (() => {
     )
 
     return {
-        initialize,
         chooseCoatColor,
         loadArtworkBase,
         loadArtworkPattern,
